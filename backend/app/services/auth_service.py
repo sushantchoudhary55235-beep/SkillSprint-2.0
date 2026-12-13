@@ -8,25 +8,21 @@ from typing import Optional
 from uuid import UUID
 
 from jose import JWTError, jwt
-from passlib.context import CryptContext
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.security import pwd_context
 from app.models.user import User, UserRole, UserStatus
 from app.schemas.auth import Token, TokenData, LoginRequest, LoginResponse, UserResponse
 from app.services.user_service import UserService
 
 
-# Password hashing context using Argon2
-pwd_context = CryptContext(schemes=["argon2"], deprecated="auto")
-
-
 class AuthService:
     """Authentication service for handling login, token management, and password operations."""
 
-    def __init__(self, user_service: UserService) -> None:
-        self.user_service = user_service
+    def __init__(self, user_service: UserService | None = None) -> None:
+        self.user_service = user_service or UserService()
 
     def hash_password(self, password: str) -> str:
         """Hash a password using Argon2."""

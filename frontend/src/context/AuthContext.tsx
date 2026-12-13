@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import { createContext, useContext, useState, useEffect, ReactNode } from 'react';
 import { api, User, LoginRequest, StudentRegistrationRequest, TeacherRegistrationRequest, RegistrationResponse } from '../services/api';
 
 interface AuthContextType {

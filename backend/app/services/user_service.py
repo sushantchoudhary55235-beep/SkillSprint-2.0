@@ -11,13 +11,13 @@ from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.security import pwd_context
 from app.models.user import User, UserRole, UserStatus
 from app.models.student_profile import StudentProfile
 from app.models.teacher_profile import TeacherProfile
 from app.models.institution import Institution
 from app.schemas.auth import StudentRegistrationRequest, TeacherRegistrationRequest, RegistrationResponse
 from app.schemas.user import UserCreate, UserUpdate
-from app.services.auth_service import pwd_context
 
 
 class UserService:
@@ -241,6 +241,12 @@ class UserService:
             return None
 
         update_data = user_update.model_dump(exclude_unset=True)
+
+        # Check for duplicate email if email is being updated
+        if "email" in update_data and update_data["email"] != user.email:
+            if await self.email_exists(db, update_data["email"]):
+                raise ValueError("Email already registered")
+
         for field, value in update_data.items():
             setattr(user, field, value)
 
@@ -304,7 +310,7 @@ class UserService:
         """Approve a pending teacher account."""
         teacher_profile = await db.execute(
             select(TeacherProfile)
-            .join(User)
+            .join(User, TeacherProfile.user_id == User.id)
             .where(User.id == teacher_user_id, User.role == UserRole.TEACHER)
         )
         teacher_profile = teacher_profile.scalar_one_or_none()
@@ -341,7 +347,7 @@ class UserService:
         """Reject a pending teacher account."""
         teacher_profile = await db.execute(
             select(TeacherProfile)
-            .join(User)
+            .join(User, TeacherProfile.user_id == User.id)
             .where(User.id == teacher_user_id, User.role == UserRole.TEACHER)
         )
         teacher_profile = teacher_profile.scalar_one_or_none()

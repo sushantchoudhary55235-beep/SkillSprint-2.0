@@ -31,7 +31,6 @@ class StudentProfile(Base):
     __table_args__ = (
         UniqueConstraint("student_id", name="uq_student_profiles_student_id"),
         UniqueConstraint("user_id", name="uq_student_profiles_user_id"),
-        Index("ix_student_profiles_student_id", "student_id"),
         Index("ix_student_profiles_institution_id", "institution_id"),
     )
 

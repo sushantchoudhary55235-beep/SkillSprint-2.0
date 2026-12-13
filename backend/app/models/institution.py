@@ -29,8 +29,6 @@ class Institution(Base):
     __table_args__ = (
         UniqueConstraint("code", name="uq_institutions_code"),
         UniqueConstraint("email_domain", name="uq_institutions_email_domain"),
-        Index("ix_institutions_code", "code"),
-        Index("ix_institutions_email_domain", "email_domain"),
     )
 
     # Primary Key
@@ -51,7 +49,6 @@ class Institution(Base):
         String(50),
         nullable=False,
         unique=True,
-        index=True,
         comment="Unique institution code"
     )
     email_domain: Mapped[Optional[str]] = mapped_column(

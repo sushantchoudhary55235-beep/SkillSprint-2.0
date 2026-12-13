@@ -50,7 +50,6 @@ class User(Base):
     __tablename__ = "users"
     __table_args__ = (
         UniqueConstraint("email", name="uq_users_email"),
-        Index("ix_users_email", "email"),
         Index("ix_users_role_status", "role", "status"),
     )
 
@@ -144,7 +143,8 @@ class User(Base):
         "TeacherProfile",
         back_populates="user",
         uselist=False,
-        cascade="all, delete-orphan"
+        cascade="all, delete-orphan",
+        foreign_keys="TeacherProfile.user_id"
     )
 
     def __repr__(self) -> str:

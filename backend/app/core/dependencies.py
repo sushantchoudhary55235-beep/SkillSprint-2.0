@@ -13,15 +13,15 @@ from app.services.auth_service import AuthService, get_auth_service
 
 
 async def get_current_user(
-    authorization: str = Header(..., alias="Authorization"),
+    authorization: str | None = Header(None, alias="Authorization"),
     db: AsyncSession = Depends(get_db),
     auth_service: AuthService = Depends(get_auth_service),
 ) -> User:
     """Get current authenticated user from JWT token."""
-    if not authorization.startswith("Bearer "):
+    if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid authorization header",
+            detail="Not authenticated",
             headers={"WWW-Authenticate": "Bearer"},
         )
 

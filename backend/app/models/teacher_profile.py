@@ -33,7 +33,6 @@ class TeacherProfile(Base):
     __table_args__ = (
         UniqueConstraint("employee_id", name="uq_teacher_profiles_employee_id"),
         UniqueConstraint("user_id", name="uq_teacher_profiles_user_id"),
-        Index("ix_teacher_profiles_employee_id", "employee_id"),
         Index("ix_teacher_profiles_institution_id", "institution_id"),
         Index("ix_teacher_profiles_approval_status", "approval_status"),
     )
@@ -122,7 +121,8 @@ class TeacherProfile(Base):
     # Relationships
     user: Mapped["User"] = relationship(
         "User",
-        back_populates="teacher_profile"
+        back_populates="teacher_profile",
+        foreign_keys="TeacherProfile.user_id"
     )
     institution: Mapped[Optional["Institution"]] = relationship(
         "Institution",

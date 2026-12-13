@@ -7,77 +7,28 @@ import pytest
 from uuid import uuid4
 from datetime import datetime, timedelta, timezone
 
-from fastapi.testclient import TestClient
+from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from app.main import app
-from app.core.database import get_db, init_db, close_db
+from app.core.database import get_db
 from app.models.user import User, UserRole, UserStatus
 from app.models.student_profile import StudentProfile
 from app.models.teacher_profile import TeacherProfile
 from app.models.institution import Institution
-from app.services.auth_service import AuthService, pwd_context
+from app.core.security import pwd_context
+from app.services.auth_service import AuthService
+from app.schemas.auth import StudentRegistrationRequest, TeacherRegistrationRequest
 
 
-# Test client
-client = TestClient(app)
-
-
-# Helper functions
-def get_test_db():
-    """Override database dependency for testing."""
-    pass  # Will be implemented with test database
-
-
-def create_test_user(
-    db: AsyncSession,
-    email: str = "test@example.com",
-    password: str = "TestPass123!",
-    role: UserRole = UserRole.STUDENT,
-    status: UserStatus = UserStatus.ACTIVE,
-) -> User:
-    """Create a test user."""
-    user = User(
-        email=email,
-        password_hash=pwd_context.hash(password),
-        full_name="Test User",
-        role=role,
-        status=status,
-        is_verified=True,
-    )
-    db.add(user)
-    return user
-
-
-def create_student_profile(db: AsyncSession, user_id, student_id: str = "STU001") -> StudentProfile:
-    """Create a test student profile."""
-    profile = StudentProfile(
-        user_id=user_id,
-        student_id=student_id,
-    )
-    db.add(profile)
-    return profile
-
-
-def create_teacher_profile(db: AsyncSession, user_id, employee_id: str = "EMP001") -> TeacherProfile:
-    """Create a test teacher profile."""
-    profile = TeacherProfile(
-        user_id=user_id,
-        employee_id=employee_id,
-        approval_status="approved",
-        approved_at=datetime.now(timezone.utc),
-    )
-    db.add(profile)
-    return profile
-
-
+@pytest.mark.asyncio
 class TestStudentRegistration:
     """Tests for student registration."""
 
-    def test_register_student_success(self):
+    async def test_register_student_success(self, client: AsyncClient):
         """Test successful student registration."""
-        response = client.post(
+        response = await client.post(
             "/api/v1/auth/register/student",
             json={
                 "first_name": "John",
@@ -89,13 +40,17 @@ class TestStudentRegistration:
                 "confirm_password": "TestPass123!",
             },
         )
-        # Should return 201 on success, 400/500 if DB not available
-        assert response.status_code in [201, 400, 500]
+        assert response.status_code == 201
+        data = response.json()
+        assert data["message"] == "Student account created successfully"
+        assert data["role"] == "student"
+        assert data["status"] == "active"
+        assert data["requires_approval"] is False
 
-    def test_register_student_duplicate_email(self):
+    async def test_register_student_duplicate_email(self, client: AsyncClient):
         """Test registration with duplicate email fails."""
         # First registration
-        client.post(
+        await client.post(
             "/api/v1/auth/register/student",
             json={
                 "first_name": "John",
@@ -108,7 +63,7 @@ class TestStudentRegistration:
             },
         )
         # Second registration with same email
-        response = client.post(
+        response = await client.post(
             "/api/v1/auth/register/student",
             json={
                 "first_name": "Jane",
@@ -120,13 +75,12 @@ class TestStudentRegistration:
                 "confirm_password": "TestPass123!",
             },
         )
-        assert response.status_code in [400, 409, 500]
-        if response.status_code == 400:
-            assert "email" in response.json().get("detail", "").lower()
+        assert response.status_code == 400
+        assert "email" in response.json().get("detail", "").lower()
 
-    def test_register_student_duplicate_student_id(self):
+    async def test_register_student_duplicate_student_id(self, client: AsyncClient):
         """Test registration with duplicate student ID fails."""
-        client.post(
+        await client.post(
             "/api/v1/auth/register/student",
             json={
                 "first_name": "John",
@@ -138,7 +92,7 @@ class TestStudentRegistration:
                 "confirm_password": "TestPass123!",
             },
         )
-        response = client.post(
+        response = await client.post(
             "/api/v1/auth/register/student",
             json={
                 "first_name": "Jane",
@@ -150,11 +104,11 @@ class TestStudentRegistration:
                 "confirm_password": "TestPass123!",
             },
         )
-        assert response.status_code in [400, 409, 500]
+        assert response.status_code == 400
 
-    def test_register_student_invalid_email(self):
+    async def test_register_student_invalid_email(self, client: AsyncClient):
         """Test registration with invalid email format fails."""
-        response = client.post(
+        response = await client.post(
             "/api/v1/auth/register/student",
             json={
                 "first_name": "John",
@@ -168,9 +122,9 @@ class TestStudentRegistration:
         )
         assert response.status_code == 422  # Validation error
 
-    def test_register_student_weak_password(self):
+    async def test_register_student_weak_password(self, client: AsyncClient):
         """Test registration with weak password fails."""
-        response = client.post(
+        response = await client.post(
             "/api/v1/auth/register/student",
             json={
                 "first_name": "John",
@@ -184,9 +138,9 @@ class TestStudentRegistration:
         )
         assert response.status_code == 422  # Validation error
 
-    def test_register_student_password_mismatch(self):
+    async def test_register_student_password_mismatch(self, client: AsyncClient):
         """Test registration with password mismatch fails."""
-        response = client.post(
+        response = await client.post(
             "/api/v1/auth/register/student",
             json={
                 "first_name": "John",
@@ -200,9 +154,9 @@ class TestStudentRegistration:
         )
         assert response.status_code == 422  # Validation error
 
-    def test_register_student_missing_fields(self):
+    async def test_register_student_missing_fields(self, client: AsyncClient):
         """Test registration with missing required fields fails."""
-        response = client.post(
+        response = await client.post(
             "/api/v1/auth/register/student",
             json={
                 "first_name": "John",
@@ -212,12 +166,13 @@ class TestStudentRegistration:
         assert response.status_code == 422  # Validation error
 
 
+@pytest.mark.asyncio
 class TestTeacherRegistration:
     """Tests for teacher registration."""
 
-    def test_register_teacher_success(self):
+    async def test_register_teacher_success(self, client: AsyncClient):
         """Test successful teacher registration (pending approval)."""
-        response = client.post(
+        response = await client.post(
             "/api/v1/auth/register/teacher",
             json={
                 "first_name": "Prof",
@@ -231,15 +186,16 @@ class TestTeacherRegistration:
                 "confirm_password": "TestPass123!",
             },
         )
-        assert response.status_code in [201, 400, 500]
-        if response.status_code == 201:
-            data = response.json()
-            assert data["requires_approval"] is True
-            assert data["status"] == "pending"
+        assert response.status_code == 201
+        data = response.json()
+        assert data["message"] == "Teacher registration submitted for approval"
+        assert data["role"] == "teacher"
+        assert data["status"] == "pending"
+        assert data["requires_approval"] is True
 
-    def test_register_teacher_duplicate_email(self):
+    async def test_register_teacher_duplicate_email(self, client: AsyncClient):
         """Test teacher registration with duplicate email fails."""
-        client.post(
+        await client.post(
             "/api/v1/auth/register/teacher",
             json={
                 "first_name": "Prof",
@@ -251,7 +207,7 @@ class TestTeacherRegistration:
                 "confirm_password": "TestPass123!",
             },
         )
-        response = client.post(
+        response = await client.post(
             "/api/v1/auth/register/teacher",
             json={
                 "first_name": "Prof",
@@ -263,11 +219,11 @@ class TestTeacherRegistration:
                 "confirm_password": "TestPass123!",
             },
         )
-        assert response.status_code in [400, 409, 500]
+        assert response.status_code == 400
 
-    def test_register_teacher_duplicate_employee_id(self):
+    async def test_register_teacher_duplicate_employee_id(self, client: AsyncClient):
         """Test teacher registration with duplicate employee ID fails."""
-        client.post(
+        await client.post(
             "/api/v1/auth/register/teacher",
             json={
                 "first_name": "Prof",
@@ -279,7 +235,7 @@ class TestTeacherRegistration:
                 "confirm_password": "TestPass123!",
             },
         )
-        response = client.post(
+        response = await client.post(
             "/api/v1/auth/register/teacher",
             json={
                 "first_name": "Prof",
@@ -291,57 +247,57 @@ class TestTeacherRegistration:
                 "confirm_password": "TestPass123!",
             },
         )
-        assert response.status_code in [400, 409, 500]
+        assert response.status_code == 400
 
 
+@pytest.mark.asyncio
 class TestLogin:
     """Tests for user login."""
 
-    def test_login_student_success(self):
+    async def test_login_student_success(self, client: AsyncClient, created_student: User):
         """Test successful student login."""
-        response = client.post(
+        response = await client.post(
             "/api/v1/auth/login",
             json={
-                "email": "student@example.com",
+                "email": created_student.email,
                 "password": "TestPass123!",
                 "role": "student",
             },
         )
-        # Will fail if user doesn't exist or DB not available
-        assert response.status_code in [200, 401, 500]
-        if response.status_code == 200:
-            data = response.json()
-            assert "access_token" in data["token"]
-            assert data["token"]["token_type"] == "bearer"
-            assert data["user"]["role"] == "student"
+        assert response.status_code == 200
+        data = response.json()
+        assert "access_token" in data["token"]
+        assert data["token"]["token_type"] == "bearer"
+        assert data["user"]["role"] == "student"
+        assert data["user"]["email"] == created_student.email
 
-    def test_login_incorrect_password(self):
+    async def test_login_incorrect_password(self, client: AsyncClient, created_student: User):
         """Test login with incorrect password fails."""
-        response = client.post(
+        response = await client.post(
             "/api/v1/auth/login",
             json={
-                "email": "student@example.com",
+                "email": created_student.email,
                 "password": "WrongPassword123!",
                 "role": "student",
             },
         )
         assert response.status_code == 401
 
-    def test_login_wrong_role(self):
+    async def test_login_wrong_role(self, client: AsyncClient, created_student: User):
         """Test login with wrong role selection fails."""
-        response = client.post(
+        response = await client.post(
             "/api/v1/auth/login",
             json={
-                "email": "student@example.com",
+                "email": created_student.email,
                 "password": "TestPass123!",
                 "role": "teacher",  # User is actually a student
             },
         )
         assert response.status_code == 401
 
-    def test_login_nonexistent_user(self):
+    async def test_login_nonexistent_user(self, client: AsyncClient):
         """Test login with nonexistent user fails."""
-        response = client.post(
+        response = await client.post(
             "/api/v1/auth/login",
             json={
                 "email": "nonexistent@example.com",
@@ -351,9 +307,21 @@ class TestLogin:
         )
         assert response.status_code == 401
 
-    def test_login_inactive_user(self):
+    async def test_login_inactive_user(self, client: AsyncClient, test_session: AsyncSession):
         """Test login with inactive account fails."""
-        response = client.post(
+        # Create an inactive user
+        user = User(
+            email="inactive@example.com",
+            password_hash=pwd_context.hash("TestPass123!"),
+            full_name="Inactive User",
+            role=UserRole.STUDENT,
+            status=UserStatus.SUSPENDED,
+            is_verified=True,
+        )
+        test_session.add(user)
+        await test_session.commit()
+
+        response = await client.post(
             "/api/v1/auth/login",
             json={
                 "email": "inactive@example.com",
@@ -361,115 +329,131 @@ class TestLogin:
                 "role": "student",
             },
         )
-        assert response.status_code in [401, 403]
+        assert response.status_code == 401
 
-    def test_login_pending_teacher(self):
+    async def test_login_pending_teacher(self, client: AsyncClient, created_teacher: User):
         """Test login with pending teacher account fails."""
-        response = client.post(
+        response = await client.post(
             "/api/v1/auth/login",
             json={
-                "email": "pending.teacher@example.com",
+                "email": created_teacher.email,
                 "password": "TestPass123!",
                 "role": "teacher",
             },
         )
-        assert response.status_code in [401, 403]
+        assert response.status_code == 401
 
 
+@pytest.mark.asyncio
 class TestJWTAuthentication:
     """Tests for JWT token authentication."""
 
-    def test_get_current_user_with_valid_token(self):
+    async def test_get_current_user_with_valid_token(self, client: AsyncClient, created_student: User):
         """Test getting current user with valid token."""
         # First login to get token
-        login_response = client.post(
+        login_response = await client.post(
             "/api/v1/auth/login",
             json={
-                "email": "student@example.com",
+                "email": created_student.email,
                 "password": "TestPass123!",
                 "role": "student",
             },
         )
-        if login_response.status_code != 200:
-            pytest.skip("Login failed, skipping token test")
+        assert login_response.status_code == 200
 
         token = login_response.json()["token"]["access_token"]
 
         # Use token to get user info
-        response = client.get(
+        response = await client.get(
             "/api/v1/auth/me",
             headers={"Authorization": f"Bearer {token}"},
         )
         assert response.status_code == 200
         data = response.json()
-        assert data["email"] == "student@example.com"
+        assert data["email"] == created_student.email
         assert data["role"] == "student"
 
-    def test_get_current_user_with_invalid_token(self):
+    async def test_get_current_user_with_invalid_token(self, client: AsyncClient):
         """Test getting current user with invalid token fails."""
-        response = client.get(
+        response = await client.get(
             "/api/v1/auth/me",
             headers={"Authorization": "Bearer invalid_token"},
         )
         assert response.status_code == 401
 
-    def test_get_current_user_without_token(self):
+    async def test_get_current_user_without_token(self, client: AsyncClient):
         """Test getting current user without token fails."""
-        response = client.get("/api/v1/auth/me")
+        response = await client.get("/api/v1/auth/me")
         assert response.status_code == 401
 
-    def test_token_expiration(self):
+    async def test_token_expiration(self):
         """Test expired token is rejected."""
         # This would require manipulating token expiration time
         # For now, just verify token structure
         pass
 
 
+@pytest.mark.asyncio
 class TestProtectedRoutes:
     """Tests for protected route access."""
 
-    def test_student_dashboard_access_with_student_token(self):
+    async def test_student_dashboard_access_with_student_token(self):
         """Test student can access student dashboard."""
         pass  # Requires authenticated client
 
-    def test_student_dashboard_access_with_teacher_token_fails(self):
+    async def test_student_dashboard_access_with_teacher_token_fails(self):
         """Test teacher cannot access student dashboard."""
         pass
 
-    def test_teacher_dashboard_access_with_teacher_token(self):
+    async def test_teacher_dashboard_access_with_teacher_token(self):
         """Test teacher can access teacher dashboard."""
         pass
 
-    def test_admin_dashboard_access_with_admin_token(self):
+    async def test_admin_dashboard_access_with_admin_token(self):
         """Test admin can access admin dashboard."""
         pass
 
 
+@pytest.mark.asyncio
 class TestAdminProvisioning:
     """Tests for admin account provisioning."""
 
-    def test_admin_registration_not_public(self):
+    async def test_admin_registration_not_public(self, client: AsyncClient):
         """Test admin registration is not available through public endpoint."""
         # There should be no public /auth/register/admin endpoint
-        response = client.post(
+        response = await client.post(
             "/api/v1/auth/register/admin",
             json={},
         )
         # Should return 404 or 405 (method not allowed)
-        assert response.status_code in [404, 405, 500]
+        assert response.status_code in [404, 405]
 
-    def test_admin_creation_via_protected_endpoint(self):
+    async def test_admin_creation_via_protected_endpoint(self):
         """Test admin creation requires admin privileges."""
         pass  # Requires admin authentication
 
 
+@pytest.mark.asyncio
 class TestPasswordHashing:
     """Tests for password hashing security."""
 
-    def test_password_not_stored_in_plaintext(self):
+    async def test_password_not_stored_in_plaintext(self, test_session: AsyncSession):
         """Test that passwords are hashed, not stored in plaintext."""
-        # This would require database access
-        pass
+        user = User(
+            email="hash_test@example.com",
+            password_hash=pwd_context.hash("TestPass123!"),
+            full_name="Hash Test User",
+            role=UserRole.STUDENT,
+            status=UserStatus.ACTIVE,
+            is_verified=True,
+        )
+        test_session.add(user)
+        await test_session.commit()
+        await test_session.refresh(user)
+
+        # Verify password is not stored in plaintext
+        assert user.password_hash != "TestPass123!"
+        assert user.password_hash.startswith("$argon2")
 
     def test_argon2_hashing(self):
         """Test that Argon2 is used for password hashing."""
@@ -485,10 +469,11 @@ class TestPasswordHashing:
         assert service.verify_password("WrongPass123!", hashed) is False
 
 
+@pytest.mark.asyncio
 class TestRateLimiting:
     """Tests for authentication rate limiting."""
 
-    def test_login_rate_limiting(self):
+    async def test_login_rate_limiting(self):
         """Test that repeated failed login attempts are rate limited."""
         pass  # Requires rate limiting middleware
 

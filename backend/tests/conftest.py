@@ -2,70 +2,111 @@
 Pytest Configuration for Backend Tests
 
 Provides fixtures for database, test client, and authentication.
+Uses a session-scoped in-memory SQLite database with transaction rollback
+for test isolation. Patches the global database instance to prevent
+production database access during tests.
 """
-import asyncio
+import sys
+import os
+from typing import AsyncGenerator
+
 import pytest
 import pytest_asyncio
-from typing import AsyncGenerator
-from uuid import uuid4
-
 from httpx import AsyncClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlalchemy.pool import NullPool
+from sqlalchemy.pool import StaticPool
 
+# Fix Windows event loop policy for psycopg async compatibility
+# Must be set before any asyncio event loop is created
+# psycopg 3 works with SelectorEventLoopPolicy on Windows
+if sys.platform == "win32":
+    import asyncio
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
+# Set test database URL BEFORE importing app modules
+# This ensures any module-level database initialization uses the test database
+os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
+
+# Now import app modules (after DATABASE_URL is set)
 from app.main import app
 from app.core.config import settings
-from app.core.database import Base, get_db
+from app.core.database import Base, get_db, database
 from app.models.user import User, UserRole, UserStatus
 from app.models.student_profile import StudentProfile
 from app.models.teacher_profile import TeacherProfile
 from app.models.institution import Institution
-from app.services.auth_service import AuthService, pwd_context
+from app.core.security import pwd_context
+from app.services.auth_service import AuthService
 
 
-# Test database URL - use SQLite for testing or a test PostgreSQL database
-TEST_DATABASE_URL = "sqlite+aiosqlite:///./test.db"
+# Test database URL - in-memory SQLite shared across test session
+TEST_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
 
 
-@pytest.fixture(scope="session")
-def event_loop():
-    """Create an instance of the default event loop for the test session."""
-    loop = asyncio.get_event_loop_policy().new_event_loop()
-    yield loop
-    loop.close()
-
-
-@pytest_asyncio.fixture(scope="function")
+@pytest_asyncio.fixture(scope="session")
 async def test_engine():
-    """Create a test database engine."""
+    """
+    Create a session-scoped test database engine.
+    Uses StaticPool to share the same in-memory database across connections.
+    """
     engine = create_async_engine(
         TEST_DATABASE_URL,
         echo=False,
-        poolclass=NullPool,
+        poolclass=StaticPool,
+        connect_args={"check_same_thread": False},
     )
 
+    # Create all tables once per test session
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
+    # Patch the global database instance to use this test engine
+    # This ensures app lifespan's init_db() uses the test database
+    database._engine = engine
+    database._session_factory = async_sessionmaker(
+        engine,
+        class_=AsyncSession,
+        expire_on_commit=False,
+        autoflush=False,
+    )
+
     yield engine
 
+    # Cleanup at end of test session
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
 
     await engine.dispose()
 
+    # Restore global database instance
+    database._engine = None
+    database._session_factory = None
+
 
 @pytest_asyncio.fixture(scope="function")
 async def test_session(test_engine) -> AsyncGenerator[AsyncSession, None]:
-    """Create a test database session."""
-    async_session = async_sessionmaker(
-        test_engine,
-        class_=AsyncSession,
-        expire_on_commit=False,
-    )
+    """
+    Create a test database session with transaction rollback for isolation.
+    Each test gets a fresh transaction that rolls back after the test.
+    """
+    # Create a new connection for each test
+    async with test_engine.connect() as conn:
+        # Begin a transaction (savepoint for nested transaction support)
+        trans = await conn.begin()
 
-    async with async_session() as session:
-        yield session
+        # Create session bound to this connection
+        async_session = async_sessionmaker(
+            bind=conn,
+            class_=AsyncSession,
+            expire_on_commit=False,
+        )
+
+        async with async_session() as session:
+            yield session
+
+        # Rollback transaction to isolate tests
+        await trans.rollback()
 
 
 @pytest_asyncio.fixture(scope="function")
@@ -100,28 +141,52 @@ def test_user_data():
 
 
 @pytest.fixture
-def test_student_data():
+def test_institution_data():
+    """Provide test institution data."""
+    return {
+        "name": "Test University",
+        "code": "TESTUNIV",
+        "email_domain": "testuniv.edu",
+    }
+
+
+@pytest_asyncio.fixture
+async def institution(test_session, test_institution_data):
+    """Create a test institution in the database."""
+    institution = Institution(
+        name=test_institution_data["name"],
+        code=test_institution_data["code"],
+        email_domain=test_institution_data["email_domain"],
+    )
+    test_session.add(institution)
+    await test_session.commit()
+    await test_session.refresh(institution)
+    return institution
+
+
+@pytest.fixture
+def test_student_data(institution):
     """Provide test student registration data."""
     return {
         "first_name": "John",
         "last_name": "Doe",
         "email": "john.doe@example.com",
         "student_id": "STU123456",
-        "institution_name": "Test University",
+        "institution_id": institution.id,
         "password": "TestPass123!",
         "confirm_password": "TestPass123!",
     }
 
 
 @pytest.fixture
-def test_teacher_data():
+def test_teacher_data(institution):
     """Provide test teacher registration data."""
     return {
         "first_name": "Prof",
         "last_name": "Smith",
         "email": "prof.smith@example.com",
         "employee_id": "EMP123456",
-        "institution_name": "Test University",
+        "institution_id": institution.id,
         "department": "Computer Science",
         "designation": "Assistant Professor",
         "password": "TestPass123!",
@@ -133,44 +198,40 @@ def test_teacher_data():
 async def created_student(test_session, test_student_data):
     """Create a student user in the database."""
     from app.services.user_service import UserService
-
-    user_service = UserService()
     from app.schemas.auth import StudentRegistrationRequest
 
+    user_service = UserService()
     request = StudentRegistrationRequest(**test_student_data)
-    response = await user_service.create_student(test_session, request)
+    await user_service.create_student(test_session, request)
 
     # Get the created user
     user = await test_session.execute(
         select(User).where(User.email == test_student_data["email"])
     )
-    user = user.scalar_one()
-
-    return user
+    return user.scalar_one()
 
 
 @pytest_asyncio.fixture
 async def created_teacher(test_session, test_teacher_data):
     """Create a teacher user in the database (pending approval)."""
     from app.services.user_service import UserService
-
-    user_service = UserService()
     from app.schemas.auth import TeacherRegistrationRequest
 
+    user_service = UserService()
     request = TeacherRegistrationRequest(**test_teacher_data)
-    response = await user_service.create_teacher(test_session, request)
+    await user_service.create_teacher(test_session, request)
 
     user = await test_session.execute(
         select(User).where(User.email == test_teacher_data["email"])
     )
-    user = user.scalar_one()
-
-    return user
+    return user.scalar_one()
 
 
 @pytest_asyncio.fixture
 async def approved_teacher(test_session):
     """Create an approved teacher user in the database."""
+    from datetime import datetime, timezone
+
     user = User(
         email="approved.teacher@example.com",
         password_hash=pwd_context.hash("TestPass123!"),
@@ -212,7 +273,3 @@ async def admin_user(test_session):
     await test_session.refresh(user)
 
     return user
-
-
-# Import datetime for approved_teacher fixture
-from datetime import datetime, timezone

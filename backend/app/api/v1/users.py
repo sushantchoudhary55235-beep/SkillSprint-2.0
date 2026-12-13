@@ -95,7 +95,14 @@ async def update_user(
     user_service: UserService = Depends(get_user_service),
 ) -> UserResponse:
     """Update user information."""
-    user = await user_service.update_user(db, user_id, user_update)
+    try:
+        user = await user_service.update_user(db, user_id, user_update)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e),
+        )
+
     if not user:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

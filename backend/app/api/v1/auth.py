@@ -139,15 +139,16 @@ async def refresh_token(
     description="Get the authenticated user's profile information.",
 )
 async def get_current_user_profile(
-    authorization: str = Header(..., alias="Authorization"),
+    authorization: str | None = Header(None, alias="Authorization"),
     db: AsyncSession = Depends(get_db),
     auth_service: AuthService = Depends(get_auth_service),
 ) -> UserResponse:
     """Get current user profile from JWT token."""
-    if not authorization.startswith("Bearer "):
+    if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid authorization header",
+            detail="Not authenticated",
+            headers={"WWW-Authenticate": "Bearer"},
         )
 
     token = authorization[7:]  # Remove "Bearer "
@@ -157,6 +158,7 @@ async def get_current_user_profile(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired token",
+            headers={"WWW-Authenticate": "Bearer"},
         )
 
     return UserResponse(
