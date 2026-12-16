@@ -228,7 +228,7 @@ async def created_teacher(test_session, test_teacher_data):
 
 
 @pytest_asyncio.fixture
-async def approved_teacher(test_session):
+async def approved_teacher(test_session, institution):
     """Create an approved teacher user in the database."""
     from datetime import datetime, timezone
 
@@ -246,6 +246,7 @@ async def approved_teacher(test_session):
     teacher_profile = TeacherProfile(
         user_id=user.id,
         employee_id="EMP999999",
+        institution_id=institution.id,
         approval_status="approved",
         approved_at=datetime.now(timezone.utc),
     )
@@ -273,3 +274,51 @@ async def admin_user(test_session):
     await test_session.refresh(user)
 
     return user
+
+
+@pytest_asyncio.fixture
+async def admin_token(admin_user):
+    """Generate access token for admin user."""
+    auth_service = AuthService()
+    token = auth_service.create_access_token(
+        user_id=admin_user.id,
+        email=admin_user.email,
+        role=admin_user.role,
+    )
+    return token
+
+
+@pytest_asyncio.fixture
+async def approved_teacher_token(approved_teacher):
+    """Generate access token for approved teacher user."""
+    auth_service = AuthService()
+    token = auth_service.create_access_token(
+        user_id=approved_teacher.id,
+        email=approved_teacher.email,
+        role=approved_teacher.role,
+    )
+    return token
+
+
+@pytest_asyncio.fixture
+async def student_token(created_student):
+    """Generate access token for student user."""
+    auth_service = AuthService()
+    token = auth_service.create_access_token(
+        user_id=created_student.id,
+        email=created_student.email,
+        role=created_student.role,
+    )
+    return token
+
+
+@pytest_asyncio.fixture
+async def student_without_institution_token(student_without_institution):
+    """Generate access token for student without institution."""
+    auth_service = AuthService()
+    token = auth_service.create_access_token(
+        user_id=student_without_institution.id,
+        email=student_without_institution.email,
+        role=student_without_institution.role,
+    )
+    return token

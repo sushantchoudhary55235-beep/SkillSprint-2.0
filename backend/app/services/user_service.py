@@ -98,7 +98,12 @@ class UserService:
 
         # Handle institution
         institution_id = registration.institution_id
-        if not institution_id and registration.institution_name:
+        if institution_id:
+            # Validate provided institution exists
+            inst_result = await db.execute(select(Institution).where(Institution.id == institution_id))
+            if not inst_result.scalar_one_or_none():
+                raise ValueError("Institution not found")
+        elif registration.institution_name:
             # Create new institution
             institution = Institution(
                 name=registration.institution_name,
@@ -158,7 +163,12 @@ class UserService:
 
         # Handle institution
         institution_id = registration.institution_id
-        if not institution_id and registration.institution_name:
+        if institution_id:
+            # Validate provided institution exists
+            inst_result = await db.execute(select(Institution).where(Institution.id == institution_id))
+            if not inst_result.scalar_one_or_none():
+                raise ValueError("Institution not found")
+        elif registration.institution_name:
             institution = Institution(
                 name=registration.institution_name,
                 code=registration.institution_name[:10].upper().replace(" ", ""),

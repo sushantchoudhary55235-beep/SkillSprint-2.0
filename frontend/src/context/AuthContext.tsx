@@ -6,7 +6,7 @@ interface AuthContextType {
   token: string | null;
   isLoading: boolean;
   isAuthenticated: boolean;
-  login: (credentials: LoginRequest) => Promise<void>;
+  login: (credentials: LoginRequest) => Promise<User>;
   registerStudent: (data: StudentRegistrationRequest) => Promise<RegistrationResponse>;
   registerTeacher: (data: TeacherRegistrationRequest) => Promise<RegistrationResponse>;
   logout: () => Promise<void>;
@@ -42,10 +42,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     initAuth();
   }, []);
 
-  const login = async (credentials: LoginRequest) => {
+  const login = async (credentials: LoginRequest): Promise<User> => {
     const response = await api.login(credentials);
     setUser(response.user);
     setToken(response.token.access_token);
+    return response.user;
   };
 
   const registerStudent = async (data: StudentRegistrationRequest): Promise<RegistrationResponse> => {
@@ -58,6 +59,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = async () => {
     await api.logout();
+    // Clear any cached user-specific data
+    localStorage.removeItem('access_token');
+    sessionStorage.clear();
     setUser(null);
     setToken(null);
   };

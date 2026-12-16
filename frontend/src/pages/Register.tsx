@@ -53,7 +53,7 @@ const initialFormData: FormData = {
 };
 
 export function Register() {
-  const { registerStudent, registerTeacher, login } = useAuth();
+  const { registerStudent, registerTeacher } = useAuth();
   const navigate = useNavigate();
   const [isLoading, setIsLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
@@ -200,26 +200,10 @@ export function Register() {
       setRegistrationSuccess(true);
       setSuccessMessage(response.message);
 
-      // For students, auto-login and redirect
-      if (formData.role === 'student') {
-        setTimeout(async () => {
-          try {
-            await login({
-              email: formData.email.trim(),
-              password: formData.password,
-              role: 'student',
-            });
-            navigate('/dashboard');
-          } catch {
-            navigate('/login');
-          }
-        }, 2000);
-      } else {
-        // For teachers, show success message and redirect to login after delay
-        setTimeout(() => {
-          navigate('/login');
-        }, 3000);
-      }
+      // Redirect to login page after showing success message
+      setTimeout(() => {
+        navigate('/login', { state: { registrationSuccess: true, message: response.message, role: formData.role } });
+      }, 2000);
     } catch (error) {
       setErrors({
         general: error instanceof Error ? error.message : 'Registration failed. Please try again.',

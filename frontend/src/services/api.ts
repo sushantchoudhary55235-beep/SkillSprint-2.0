@@ -25,6 +25,40 @@ export interface User {
   last_login_at: string | null;
 }
 
+export interface StudentDashboardData {
+  readiness_score: number;
+  xp: number;
+  streak_days: number;
+  learning_progress: {
+    aptitude: { completed: number; total: number; next_topic: string };
+    coding: { completed: number; total: number; next_topic: string };
+    technical: { completed: number; total: number; next_topic: string };
+  };
+  recent_assessments: Array<{
+    id: string;
+    title: string;
+    type: string;
+    score: number | null;
+    status: 'passed' | 'needs_review' | 'upcoming' | 'in_progress';
+    completed_at: string | null;
+  }>;
+  recent_activity: Array<{
+    id: string;
+    type: 'completed' | 'streak' | 'badge' | 'assessment';
+    title: string;
+    description: string;
+    time_ago: string;
+    xp_earned: number | null;
+  }>;
+  streak: {
+    current: number;
+    longest: number;
+    days: Array<{ day: number; active: boolean; today: boolean }>;
+  };
+  xp_breakdown: Array<{ source: string; xp: number }>;
+  badges: Array<{ id: string; name: string; earned_at: string | null }>;
+}
+
 export interface Token {
   access_token: string;
   token_type: string;
@@ -193,6 +227,30 @@ class ApiService {
     return this.request<User>('/auth/me', {
       method: 'GET',
     });
+  }
+
+  async getStudentDashboard(): Promise<StudentDashboardData> {
+    // Backend doesn't have a dashboard endpoint yet, return empty state
+    // In the future, this would call: GET /api/v1/student/dashboard
+    return {
+      readiness_score: 0,
+      xp: 0,
+      streak_days: 0,
+      learning_progress: {
+        aptitude: { completed: 0, total: 0, next_topic: 'Start with Quantitative Aptitude' },
+        coding: { completed: 0, total: 0, next_topic: 'Start with Arrays & Strings' },
+        technical: { completed: 0, total: 0, next_topic: 'Start with System Design Basics' },
+      },
+      recent_assessments: [],
+      recent_activity: [],
+      streak: {
+        current: 0,
+        longest: 0,
+        days: Array.from({ length: 14 }, (_, i) => ({ day: i + 1, active: false, today: i === 13 })),
+      },
+      xp_breakdown: [],
+      badges: [],
+    };
   }
 
   async refreshToken(): Promise<Token> {

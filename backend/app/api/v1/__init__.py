@@ -3,6 +3,6 @@ API v1 Routes
 
 Version 1 API endpoints.
 """
-from app.api.v1 import auth, users, institutions
+from app.api.v1 import auth, users, institutions, profiles, questions
 
-__all__ = ["auth", "users", "institutions"]
+__all__ = ["auth", "users", "institutions", "profiles", "questions"]

@@ -95,7 +95,15 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
 
 
 async def init_db() -> None:
-    """Initialize database tables."""
+    """Initialize database tables.
+
+    Only creates tables in development/test environments.
+    In production, schema management is handled by Alembic migrations.
+    """
+    # Skip create_all in production - use Alembic migrations instead
+    if settings.APP_ENV == "production":
+        return
+
     async with database.engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 

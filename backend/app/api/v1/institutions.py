@@ -176,7 +176,14 @@ async def update_institution(
     institution_service: InstitutionService = Depends(get_institution_service),
 ) -> InstitutionResponse:
     """Update institution information."""
-    institution = await institution_service.update(db, institution_id, institution_data)
+    try:
+        institution = await institution_service.update(db, institution_id, institution_data)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e),
+        )
+
     if not institution:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

@@ -223,6 +223,9 @@
 
 /* Alert */
 .alert {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
   padding: 0.875rem 1rem;
   border-radius: 0.5rem;
   font-size: 0.875rem;
@@ -233,6 +236,18 @@
   background: rgba(239, 68, 68, 0.1);
   border: 1px solid rgba(239, 68, 68, 0.3);
   color: var(--error-color);
+}
+
+.alert-success {
+  background: rgba(16, 185, 129, 0.1);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+  color: var(--success-color);
+}
+
+.alert-icon {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
 }
 
 .btn-block {

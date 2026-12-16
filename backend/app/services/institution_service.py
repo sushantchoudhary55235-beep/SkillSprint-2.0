@@ -58,6 +58,20 @@ class InstitutionService:
             return None
 
         update_data = institution_data.model_dump(exclude_unset=True)
+
+        # Check for duplicate code if code is being updated
+        if "code" in update_data and update_data["code"] != institution.code:
+            existing = await self.get_by_code(db, update_data["code"])
+            if existing:
+                raise ValueError("Institution code already exists")
+
+        # Check for duplicate email_domain if email_domain is being updated
+        if "email_domain" in update_data and update_data["email_domain"] != institution.email_domain:
+            if update_data["email_domain"] is not None:
+                existing = await self.get_by_email_domain(db, update_data["email_domain"])
+                if existing:
+                    raise ValueError("Email domain already in use")
+
         for field, value in update_data.items():
             setattr(institution, field, value)
 

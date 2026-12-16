@@ -1,5 +1,5 @@
-import { useState, FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useState, FormEvent, useEffect } from 'react';
+import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import '../components/Navbar';
 import '../components/Footer';
@@ -15,6 +15,7 @@ interface FormErrors {
 export function Login() {
   const { login, isLoading: authLoading } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const [isLoading, setIsLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [errors, setErrors] = useState<FormErrors>({});
@@ -24,6 +25,22 @@ export function Login() {
     role: 'student' as 'student' | 'teacher' | 'admin',
     remember_me: false,
   });
+  const [registrationSuccess, setRegistrationSuccess] = useState(false);
+  const [registrationMessage, setRegistrationMessage] = useState('');
+
+  useEffect(() => {
+    const state = location.state as { registrationSuccess?: boolean; message?: string; role?: string } | null;
+    if (state?.registrationSuccess && state.message) {
+      setRegistrationSuccess(true);
+      setRegistrationMessage(state.message);
+      // Clear the message after a few seconds
+      const timer = setTimeout(() => {
+        setRegistrationSuccess(false);
+        setRegistrationMessage('');
+      }, 5000);
+      return () => clearTimeout(timer);
+    }
+  }, [location]);
 
   const validateForm = (): boolean => {
     const newErrors: FormErrors = {};
@@ -71,23 +88,23 @@ export function Login() {
     setIsLoading(true);
 
     try {
-      await login({
+      const user = await login({
         email: formData.email.trim(),
         password: formData.password,
         role: formData.role,
         remember_me: formData.remember_me,
       });
 
-      // Redirect based on role
-      switch (formData.role) {
+      // Redirect based on the actual user role from the response
+      switch (user.role) {
         case 'student':
           navigate('/dashboard');
           break;
         case 'teacher':
-          navigate('/teacher/dashboard'); // Placeholder for teacher dashboard
+          navigate('/teacher/dashboard');
           break;
         case 'admin':
-          navigate('/admin/dashboard'); // Placeholder for admin dashboard
+          navigate('/admin/dashboard');
           break;
       }
     } catch (error) {
@@ -107,6 +124,16 @@ export function Login() {
             <h1>Welcome Back</h1>
             <p>Sign in to continue your placement preparation journey</p>
           </div>
+
+          {registrationSuccess && (
+            <div className="alert alert-success" role="alert">
+              <svg className="alert-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
+                <polyline points="22 4 12 14.01 9 11.01"/>
+              </svg>
+              <span>{registrationMessage}</span>
+            </div>
+          )}
 
           {errors.general && (
             <div className="alert alert-error" role="alert">
