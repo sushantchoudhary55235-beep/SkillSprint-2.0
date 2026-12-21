@@ -10,13 +10,29 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import settings
 from app.core.database import init_db, close_db
-from app.api.v1 import auth, users, institutions, profiles, questions
+
+
+def _startup_safe() -> None:
+    """Application startup hook.
+
+    Normal startup does not perform any schema modifications. Database
+    table creation is gated behind AUTO_CREATE_SCHEMA and is only
+    permitted for a disposable development database.
+    """
+    pass
+from app.api.v1 import auth, users, institutions, profiles, questions, coding, assessments, gamification, analytics, ai, admin, supabase_auth
+
+
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan manager for startup and shutdown events."""
-    # Startup: Initialize database
+    # Startup: initialize database connections only.
+    # Schema creation is disabled by default and is never performed
+    # against a production database such as the Supabase PostgreSQL
+    # instance. Enable AUTO_CREATE_SCHEMA only for a disposable
+    # development database if table creation is required.
     await init_db()
     yield
     # Shutdown: Close database connections
@@ -50,6 +66,13 @@ def create_application() -> FastAPI:
     application.include_router(institutions.router, prefix=settings.API_PREFIX)
     application.include_router(profiles.router, prefix=settings.API_PREFIX)
     application.include_router(questions.router, prefix=settings.API_PREFIX)
+    application.include_router(coding.router, prefix=settings.API_PREFIX)
+    application.include_router(assessments.router, prefix=settings.API_PREFIX)
+    application.include_router(gamification.router, prefix=settings.API_PREFIX)
+    application.include_router(analytics.router, prefix=settings.API_PREFIX)
+    application.include_router(ai.router, prefix=settings.API_PREFIX)
+    application.include_router(admin.router, prefix=settings.API_PREFIX)
+    application.include_router(supabase_auth.router, prefix=settings.API_PREFIX)
 
     return application
 

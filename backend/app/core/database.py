@@ -3,6 +3,7 @@ Database Configuration
 
 SQLAlchemy async database setup with session management.
 """
+
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 
@@ -97,11 +98,25 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
 async def init_db() -> None:
     """Initialize database tables.
 
-    Only creates tables in development/test environments.
-    In production, schema management is handled by Alembic migrations.
+    Only creates tables when AUTO_CREATE_SCHEMA is explicitly enabled.
+    This prevents automatic schema creation against production databases
+    (for example, the Supabase PostgreSQL database) even when APP_ENV
+    is set to development. In production and during normal operation,
+    schema management is handled by Alembic migrations.
+
+    Supabase PostgreSQL is never permitted to trigger automatic schema
+    creation. APP_ENV is intentionally not used as a gate here because a
+    developer could set APP_ENV=development while still pointing the
+    application at the Supabase connection URL.
     """
-    # Skip create_all in production - use Alembic migrations instead
-    if settings.APP_ENV == "production":
+    if not settings.AUTO_CREATE_SCHEMA:
+        return
+
+    # Additional safety gate: refuse schema creation against any PostgreSQL
+    # connection string. SQLite is the only supported target for this
+    # convenience path, and it is used only in tests and disposable
+    # local development databases.
+    if settings.DATABASE_URL.startswith("postgresql"):
         return
 
     async with database.engine.begin() as conn:

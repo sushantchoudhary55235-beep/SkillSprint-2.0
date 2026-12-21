@@ -8,12 +8,16 @@ from typing import Optional, List
 from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
+import enum
 
 from app.models.question import (
     QuestionType,
     QuestionStatus,
     QuestionVisibility,
     TestCaseType,
+    AssessmentType,
+    AssessmentStatus,
+    AssessmentAttemptStatus,
 )
 
 
@@ -331,9 +335,656 @@ class BulkStatusResult(BaseModel):
     failed: List[dict]
 
 
-# ==================== Import/Export Schemas (Placeholder) ====================
+# ==================== Import/Export Schemas ====================
 
 class QuestionImportTemplate(BaseModel):
     """Template for CSV/Excel import."""
     columns: List[str]
     example_row: dict
+
+
+class QuestionImportPreviewRow(BaseModel):
+    """Single row result from an import preview."""
+    row_number: int
+    data: dict
+    is_valid: bool
+    errors: List[str]
+    warnings: List[str]
+
+
+class QuestionImportPreview(BaseModel):
+    """Result of an import preview."""
+    total_rows: int
+    valid_rows: int
+    invalid_rows: int
+    rows: List[QuestionImportPreviewRow]
+    columns_detected: List[str]
+    missing_required_columns: List[str]
+
+
+class QuestionImportResult(BaseModel):
+    """Result of a bulk import."""
+    accepted: int
+    rejected: List[dict]
+    questions: List[UUID]
+
+
+class RejectionCategory(str, enum.Enum):
+    """Structured categories for question rejection reasons."""
+    CONTENT_QUALITY = "content_quality"
+    FORMATTING = "formatting"
+    PLAGIARISM = "plagiarism"
+    OFF_TOPIC = "off_topic"
+    OTHER = "other"
+
+
+class QuestionApprovalHistoryResponse(BaseModel):
+    """Approval history entry for a question."""
+    id: UUID
+    previous_status: Optional[QuestionStatus]
+    new_status: QuestionStatus
+    actor_id: UUID
+    rejection_category: Optional[str]
+    rejection_message: Optional[str]
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+# ==================== Practice Schemas ====================
+
+class PracticeSessionCreate(BaseModel):
+    mode: str = Field(..., min_length=1, max_length=20)
+    filters: Optional[dict] = Field(None)
+
+
+class PracticeSessionResponse(BaseModel):
+    id: UUID
+    student_id: UUID
+    mode: str
+    filters: Optional[dict]
+    status: str
+    total_questions: int
+    questions_answered: int
+    correct_count: int
+    score: Optional[float]
+    time_spent_seconds: int
+    started_at: datetime
+    completed_at: Optional[datetime]
+    created_at: datetime
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class PracticeSessionListResponse(BaseModel):
+    id: UUID
+    mode: str
+    status: str
+    total_questions: int
+    questions_answered: int
+    correct_count: int
+    score: Optional[float]
+    time_spent_seconds: int
+    started_at: datetime
+    completed_at: Optional[datetime]
+
+    class Config:
+        from_attributes = True
+
+
+class PracticeAttemptResponse(BaseModel):
+    id: UUID
+    session_id: UUID
+    question_id: UUID
+    question_version: int
+    attempt_number: int
+    status: str
+    points_earned: Optional[float]
+    time_spent_seconds: int
+    started_at: Optional[datetime]
+    submitted_at: Optional[datetime]
+
+    class Config:
+        from_attributes = True
+
+
+class PracticeAttemptDetailResponse(PracticeAttemptResponse):
+    question_title: str
+    question_type: str
+    difficulty: str
+
+    class Config:
+        from_attributes = True
+
+
+class PracticeAnswerCreate(BaseModel):
+    attempt_id: UUID
+    answer_data: dict
+    time_spent_seconds: int
+
+
+class PracticeAnswerResponse(BaseModel):
+    id: UUID
+    attempt_id: UUID
+    question_id: UUID
+    answer_data: dict
+    is_correct: bool
+    score: Optional[float]
+    scoring_details: Optional[dict]
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class PracticeNextQuestionResponse(BaseModel):
+    attempt: PracticeAttemptResponse
+    question: "QuestionStudentResponse"
+    is_last: bool
+    remaining: int
+
+    class Config:
+        from_attributes = True
+
+
+class PracticeSubmitAnswerRequest(BaseModel):
+    attempt_id: UUID
+    answer_data: dict
+    time_spent_seconds: int
+
+
+class PracticeSubmitAnswerResponse(BaseModel):
+    attempt: PracticeAttemptResponse
+    answer: PracticeAnswerResponse
+    is_correct: bool
+    score: Optional[float]
+
+    class Config:
+        from_attributes = True
+
+
+class PracticeCompleteSessionRequest(BaseModel):
+    action: str = Field(..., pattern="^(complete|abandon)$")
+
+
+class PracticeCompleteSessionResponse(BaseModel):
+    session: PracticeSessionResponse
+
+    class Config:
+        from_attributes = True
+
+
+class PracticeSessionResultResponse(BaseModel):
+    session: PracticeSessionResponse
+    accuracy: float
+    correct_count: int
+    total_questions: int
+    time_spent_seconds: int
+
+    class Config:
+        from_attributes = True
+
+
+# ==================== Code Submission Schemas ====================
+
+
+class CodeSubmissionTestResult(BaseModel):
+    """Single test case result."""
+    test_case_index: int = 0
+    passed: bool = False
+    input_data: str = ""
+    expected_output: str = ""
+    actual_output: str = ""
+    execution_time_ms: Optional[int] = None
+    memory_used_mb: Optional[int] = None
+    status: str = "completed"
+    error_message: Optional[str] = None
+    error_trace: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+
+class CodeSubmissionCreate(BaseModel):
+    """Request to create a code submission."""
+    question_id: UUID
+    source_code: str = Field(..., description="Source code to submit")
+    language: str = Field(..., description="Programming language")
+    session_id: Optional[UUID] = None
+    attempt_id: Optional[UUID] = None
+
+
+class CodeExecutionResult(BaseModel):
+    """Execution result for polling."""
+    submission_id: UUID
+    status: str
+    test_results: List[CodeSubmissionTestResult] = []
+    passed_count: int = 0
+    total_count: int = 0
+    score: Optional[float] = None
+    execution_time_ms: Optional[int] = None
+    memory_used_mb: Optional[int] = None
+    error_message: Optional[str] = None
+    error_trace: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+
+class CodeSubmissionResponse(BaseModel):
+    """Full code submission response."""
+    id: UUID
+    question_id: UUID
+    question_version: int
+    student_id: UUID
+    language: str
+    source_code: str
+    status: str
+    test_results: List[CodeSubmissionTestResult] = []
+    passed_count: int = 0
+    total_count: int = 0
+    score: Optional[float] = None
+    points_earned: Optional[float] = None
+    execution_time_ms: Optional[int] = None
+    max_memory_mb: Optional[int] = None
+    error_message: Optional[str] = None
+    error_trace: Optional[str] = None
+    created_at: datetime
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+
+
+class CodeSubmissionListResponse(BaseModel):
+    """Lightweight code submission for lists."""
+    id: UUID
+    question_id: UUID
+    language: str
+    status: str
+    score: Optional[float] = None
+    passed_count: int = 0
+    total_count: int = 0
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class CodingQuestionDetailResponse(BaseModel):
+    """Coding question detail with sample test cases only."""
+    id: UUID
+    title: str
+    stem: str
+    explanation: Optional[str] = None
+    question_type: QuestionType
+    difficulty: str
+    category_id: Optional[UUID] = None
+    estimated_time_seconds: int
+    points: int
+    sample_test_cases: List[dict] = []
+    languages: List[str] = []
+
+    class Config:
+        from_attributes = True
+
+
+class SupportedLanguageInfo(BaseModel):
+    """Supported programming language info."""
+    id: str
+
+    class Config:
+        from_attributes = True
+
+
+# ==================== Assessment Response Schema ====================
+
+
+class AssessmentResponse(BaseModel):
+    """Assessment detail response."""
+    id: UUID
+    title: str
+    description: Optional[str] = None
+    assessment_type: AssessmentType
+    status: AssessmentStatus
+    time_limit_seconds: Optional[int] = None
+    shuffle_questions: bool = True
+    shuffle_options: bool = False
+    allow_negative_marking: bool = False
+    negative_marking_value: float = 0.25
+    visibility: QuestionVisibility
+    owner_type: str
+    owner_id: Optional[UUID] = None
+    passing_score: Optional[float] = None
+    max_score: Optional[int] = None
+    attempt_count: int = 0
+    average_score: float = 0.0
+    created_at: datetime
+    updated_at: datetime
+    activated_at: Optional[datetime] = None
+    closed_at: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+
+
+# ==================== Assessment Schemas ====================
+
+
+class AssessmentQuestionLinkBase(BaseModel):
+    question_id: UUID = Field(..., description="Question ID to include")
+    points: Optional[int] = Field(None, ge=1, le=100, description="Points for this question in the assessment")
+    is_skippable: bool = Field(False, description="Whether the question can be skipped")
+
+
+class AssessmentQuestionLinkCreate(AssessmentQuestionLinkBase):
+    order_index: int = Field(..., ge=0, description="Display order within the assessment")
+
+
+class AssessmentQuestionLinkResponse(BaseModel):
+    id: UUID
+    question_id: UUID
+    order_index: int
+    points: int
+    is_skippable: bool
+    question_title: Optional[str] = None
+    question_type: Optional[QuestionType] = None
+    difficulty: Optional[str] = None
+    estimated_time_seconds: Optional[int] = None
+
+    class Config:
+        from_attributes = True
+
+
+class AssessmentCreate(BaseModel):
+    title: str = Field(..., min_length=1, max_length=300)
+    description: Optional[str] = Field(None)
+    assessment_type: AssessmentType = Field(..., description="Type of assessment")
+    time_limit_seconds: Optional[int] = Field(None, ge=1, le=7200, description="Total time limit in seconds (None = untimed)")
+    shuffle_questions: bool = Field(True)
+    shuffle_options: bool = Field(False)
+    allow_negative_marking: bool = Field(False)
+    negative_marking_value: float = Field(0.25, ge=0, le=1)
+    visibility: QuestionVisibility = Field(QuestionVisibility.TEACHER_PRIVATE)
+    passing_score: Optional[float] = Field(None, ge=0, le=100, description="Passing score percentage")
+    question_ids: List[UUID] = Field(default_factory=list, description="Ordered list of question IDs to include")
+
+
+class AssessmentUpdate(BaseModel):
+    title: Optional[str] = Field(None, min_length=1, max_length=300)
+    description: Optional[str] = Field(None)
+    time_limit_seconds: Optional[int] = Field(None, ge=1, le=7200)
+    shuffle_questions: Optional[bool] = Field(None)
+    shuffle_options: Optional[bool] = Field(None)
+    allow_negative_marking: Optional[bool] = Field(None)
+    negative_marking_value: Optional[float] = Field(None, ge=0, le=1)
+    passing_score: Optional[float] = Field(None, ge=0, le=100)
+
+
+class QuestionAnswerSubmission(BaseModel):
+    selected_option_ids: Optional[List[UUID]] = Field(None, description="Selected option IDs for MCQ / multiselect")
+    code: Optional[str] = Field(None, description="Submitted source code for coding questions")
+    language: Optional[str] = Field(None, description="Programming language for coding questions")
+    text: Optional[str] = Field(None, description="Text answer for short-answer / subjective questions")
+    skip: Optional[bool] = Field(False, description="Whether the student skipped the question")
+
+
+class AssessmentListParams(BaseModel):
+    page: int = Field(1, ge=1)
+    page_size: int = Field(20, ge=1, le=100)
+    status: Optional[List[str]] = Field(None)
+    assessment_type: Optional[List[str]] = Field(None)
+    visibility: Optional[List[str]] = Field(None)
+    owner_type: Optional[List[str]] = Field(None)
+    q: Optional[str] = Field(None)
+    sort_by: str = Field("created_at", description="Field to sort by")
+    sort_order: str = Field("desc", description="asc or desc")
+
+
+class AssessmentListResponse(BaseModel):
+    """Paginated list of assessments."""
+    items: List["AssessmentListInfo"]
+    total: int
+    page: int
+    page_size: int
+
+    class Config:
+        from_attributes = True
+
+
+class AssessmentListInfo(BaseModel):
+    """Individual assessment info for list views."""
+    id: UUID
+    title: str
+    assessment_type: str
+    status: str
+    time_limit_seconds: Optional[int] = None
+    attempt_count: int = 0
+    average_score: float = 0.0
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class AssessmentStudentResponse(BaseModel):
+    id: UUID
+    title: str
+    description: Optional[str] = None
+    assessment_type: str
+    status: str
+    time_limit_seconds: Optional[int] = None
+    passing_score: Optional[float] = None
+    max_score: Optional[int] = None
+    attempt_count: int
+    average_score: float
+
+    class Config:
+        from_attributes = True
+
+
+class AssessmentAttemptStartResponse(BaseModel):
+    id: UUID
+    assessment_id: UUID
+    assessment_title: str
+    status: str
+    time_limit_seconds: Optional[int] = None
+    started_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class AssessmentAttemptQuestionResponse(BaseModel):
+    question_index: int
+    question: "QuestionStudentResponse"
+    points: int
+    is_skippable: bool
+    time_limit_seconds: Optional[int] = None
+
+    class Config:
+        from_attributes = True
+
+
+class AssessmentAnswerSubmitRequest(BaseModel):
+    question_id: UUID
+    answer_data: dict
+
+
+class AssessmentAnswerSubmitResponse(BaseModel):
+    question_id: UUID
+    is_correct: bool
+    score: float
+    points_earned: float
+    scoring_details: dict
+
+    class Config:
+        from_attributes = True
+
+
+class AssessmentSubmitRequest(BaseModel):
+    action: str = "submit"  # 'submit' or 'abandon'
+
+
+class AssessmentAttemptResultResponse(BaseModel):
+    id: UUID
+    assessment_id: UUID
+    assessment_title: str
+    status: str
+    score: Optional[float] = None
+    points_earned: Optional[float] = None
+    max_score: Optional[int] = None
+    passed: Optional[bool] = None
+    time_spent_seconds: int
+    submitted_at: Optional[datetime] = None
+    responses: Optional[dict] = None
+
+    class Config:
+        from_attributes = True
+
+
+class AssessmentAttemptResponse(BaseModel):
+    id: UUID
+    assessment_id: UUID
+    assessment_title: str
+    status: str
+    started_at: Optional[datetime] = None
+    submitted_at: Optional[datetime] = None
+    time_spent_seconds: int
+
+    class Config:
+        from_attributes = True
+
+
+class AssessmentAttemptQuestionResponseDetail(BaseModel):
+    question_index: int
+    question_id: UUID
+    question_title: str
+    question_type: str
+    points: int
+    is_skippable: bool
+    answer_data: Optional[dict] = None
+    is_correct: Optional[bool] = None
+    points_earned: Optional[float] = None
+    time_spent_seconds: Optional[int] = None
+    time_limit_seconds: Optional[int] = None
+
+    class Config:
+        from_attributes = True
+
+
+class AssessmentAttemptStartRequest(BaseModel):
+    """Request to start an assessment attempt."""
+    assessment_id: UUID
+
+    class Config:
+        from_attributes = True
+
+
+# ==================== Phase 4.7: Detailed Attempt Result Schemas ====================
+
+
+class AttemptQuestionResult(BaseModel):
+    """Result for a single question within an attempt."""
+    question_id: UUID
+    question_title: Optional[str] = None
+    question_type: Optional[str] = None
+    points: int = 0
+    is_correct: Optional[bool] = None
+    points_earned: Optional[float] = None
+    answer_data: Optional[dict] = None
+    time_spent_seconds: Optional[int] = None
+    scoring_details: Optional[dict] = None
+
+    class Config:
+        from_attributes = True
+
+
+class AttemptResultDetailResponse(BaseModel):
+    """Detailed attempt result with question breakdown."""
+    id: UUID
+    assessment_id: UUID
+    assessment_title: str
+    student_id: UUID
+    status: str
+    started_at: Optional[datetime] = None
+    submitted_at: Optional[datetime] = None
+    time_spent_seconds: int
+    total_questions: int = 0
+    answered_questions: int = 0
+    unanswered_questions: int = 0
+    correct_answers: int = 0
+    incorrect_answers: int = 0
+    score: Optional[float] = None
+    points_earned: Optional[float] = None
+    max_score: Optional[int] = None
+    percentage: Optional[float] = None
+    accuracy: Optional[float] = None
+    passed: Optional[bool] = None
+    evaluation_status: str = "completed"
+    question_results: List[AttemptQuestionResult] = []
+    responses: Optional[dict] = None
+
+    class Config:
+        from_attributes = True
+
+
+class AttemptHistoryResponse(BaseModel):
+    """Individual attempt summary for history lists."""
+    id: UUID
+    assessment_id: UUID
+    assessment_title: str
+    assessment_type: str
+    status: str
+    score: Optional[float] = None
+    points_earned: Optional[float] = None
+    max_score: Optional[int] = None
+    percentage: Optional[float] = None
+    passed: Optional[bool] = None
+    time_spent_seconds: int
+    started_at: Optional[datetime] = None
+    submitted_at: Optional[datetime] = None
+    total_questions: int = 0
+    answered_questions: int = 0
+
+    class Config:
+        from_attributes = True
+
+
+class AttemptHistoryListResponse(BaseModel):
+    """Paginated list of attempt history items."""
+    items: List["AttemptHistoryResponse"]
+    total: int
+    page: int
+    page_size: int
+
+    class Config:
+        from_attributes = True
+
+
+class AttemptHistoryParams(BaseModel):
+    """Query parameters for attempt history."""
+    page: int = Field(1, ge=1)
+    page_size: int = Field(20, ge=1, le=100)
+    assessment_id: Optional[UUID] = None
+    assessment_type: Optional[str] = None
+    status: Optional[str] = None
+    from_date: Optional[datetime] = None
+    to_date: Optional[datetime] = None
+    sort_by: str = Field("created_at", pattern="^(created_at|started_at|score)$")
+    sort_order: str = Field("desc", pattern="^(asc|desc)$")
+
+
+class StudentAttemptListParams(BaseModel):
+    """Query parameters for listing student attempts (teacher/admin)."""
+    page: int = Field(1, ge=1)
+    page_size: int = Field(20, ge=1, le=100)
+    assessment_id: Optional[UUID] = None
+    status: Optional[str] = None
+    sort_by: str = Field("created_at", pattern="^(created_at|started_at|score)$")
+    sort_order: str = Field("desc", pattern="^(asc|desc)$")
+

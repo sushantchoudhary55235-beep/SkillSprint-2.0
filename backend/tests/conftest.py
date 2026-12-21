@@ -6,8 +6,9 @@ Uses a session-scoped in-memory SQLite database with transaction rollback
 for test isolation. Patches the global database instance to prevent
 production database access during tests.
 """
-import sys
+
 import os
+import sys
 from typing import AsyncGenerator
 
 import pytest
@@ -22,6 +23,7 @@ from sqlalchemy.pool import StaticPool
 # psycopg 3 works with SelectorEventLoopPolicy on Windows
 if sys.platform == "win32":
     import asyncio
+
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 # Set test database URL BEFORE importing app modules
@@ -31,7 +33,7 @@ os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
 # Now import app modules (after DATABASE_URL is set)
 from app.main import app
 from app.core.config import settings
-from app.core.database import Base, get_db, database
+from app.core.database import Base, database, get_db
 from app.models.user import User, UserRole, UserStatus
 from app.models.student_profile import StudentProfile
 from app.models.teacher_profile import TeacherProfile
@@ -100,13 +102,24 @@ async def test_session(test_engine) -> AsyncGenerator[AsyncSession, None]:
             bind=conn,
             class_=AsyncSession,
             expire_on_commit=False,
+            autoflush=False,
         )
 
         async with async_session() as session:
             yield session
 
-        # Rollback transaction to isolate tests
-        await trans.rollback()
+        # Roll back the test transaction to isolate tests.
+        # Only roll back if the connection still has an active transaction;
+        # if the test already rolled back (or otherwise ended) the transaction,
+        # rolling back again can emit "transaction already deassociated from
+        # connection" and must be avoided.
+        try:
+            state = await conn.get_transaction()
+        except Exception:
+            state = None
+        if state is not None and state.is_active:
+            await trans.rollback()
+        await conn.close()
 
 
 @pytest_asyncio.fixture(scope="function")
@@ -298,6 +311,15 @@ async def approved_teacher_token(approved_teacher):
         role=approved_teacher.role,
     )
     return token
+
+
+@pytest_asyncio.fixture
+async def gamification_service(test_session):
+    from app.services.gamification_service import GamificationService
+
+    svc = GamificationService()
+    await svc.ensure_level_table(test_session)
+    yield svc
 
 
 @pytest_asyncio.fixture

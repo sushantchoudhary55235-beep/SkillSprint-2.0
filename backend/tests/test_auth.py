@@ -414,7 +414,6 @@ class TestProtectedRoutes:
         pass
 
 
-@pytest.mark.asyncio
 class TestAdminProvisioning:
     """Tests for admin account provisioning."""
 
@@ -433,7 +432,6 @@ class TestAdminProvisioning:
         pass  # Requires admin authentication
 
 
-@pytest.mark.asyncio
 class TestPasswordHashing:
     """Tests for password hashing security."""
 
@@ -469,7 +467,6 @@ class TestPasswordHashing:
         assert service.verify_password("WrongPass123!", hashed) is False
 
 
-@pytest.mark.asyncio
 class TestRateLimiting:
     """Tests for authentication rate limiting."""
 

@@ -146,6 +146,11 @@ class User(Base):
         cascade="all, delete-orphan",
         foreign_keys="TeacherProfile.user_id"
     )
+    supabase_accounts: Mapped[list["SupabaseUser"]] = relationship(
+        "SupabaseUser",
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
 
     def __repr__(self) -> str:
         return f"<User(id={self.id}, email={self.email}, role={self.role}, status={self.status})>"

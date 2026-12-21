@@ -1,6 +1,7 @@
 import { useState, FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { supabaseAuth } from '../services/supabase';
 import '../components/Navbar';
 import '../components/Footer';
 import './AuthPage.css';
@@ -61,6 +62,7 @@ export function Register() {
   const [formData, setFormData] = useState<FormData>(initialFormData);
   const [registrationSuccess, setRegistrationSuccess] = useState(false);
   const [successMessage, setSuccessMessage] = useState('');
+
 
   const validateForm = (): boolean => {
     const newErrors: FormErrors = {};
@@ -124,7 +126,7 @@ export function Register() {
       if (!/[0-9]/.test(formData.password)) {
         newErrors.password = 'Password must contain at least one number';
       }
-      if (!/[!@#$%^&*()_+\-=[\]{}|;:,.<>?]/.test(formData.password)) {
+      if (!/[!@#$%^&*()_+\-=\[\]{}|;:,.<>?]/.test(formData.password)) {
         newErrors.password = 'Password must contain at least one special character';
       }
     }
@@ -171,38 +173,79 @@ export function Register() {
     setIsLoading(true);
 
     try {
-      let response;
+      // First register with Supabase Auth
+      const supabaseResult = await supabaseAuth.register(
+        formData.email.trim(),
+        formData.password
+      );
 
-      if (formData.role === 'student') {
-        response = await registerStudent({
-          first_name: formData.firstName.trim(),
-          last_name: formData.lastName.trim(),
-          email: formData.email.trim(),
-          student_id: formData.studentId.trim(),
-          institution_name: formData.institutionName.trim(),
-          password: formData.password,
-          confirm_password: formData.confirmPassword,
-        });
+      if (supabaseResult.session) {
+        // Supabase registration created a session, user is logged in
+        // Now register with the backend API
+        let response;
+
+        if (formData.role === 'student') {
+          response = await registerStudent({
+            first_name: formData.firstName.trim(),
+            last_name: formData.lastName.trim(),
+            email: formData.email.trim(),
+            student_id: formData.studentId.trim(),
+            institution_name: formData.institutionName.trim(),
+            password: formData.password,
+            confirm_password: formData.confirmPassword,
+          });
+        } else {
+          response = await registerTeacher({
+            first_name: formData.firstName.trim(),
+            last_name: formData.lastName.trim(),
+            email: formData.email.trim(),
+            employee_id: formData.employeeId.trim(),
+            institution_name: formData.institutionName.trim(),
+            department: formData.department.trim() || undefined,
+            designation: formData.designation.trim() || undefined,
+            password: formData.password,
+            confirm_password: formData.confirmPassword,
+          });
+        }
+
+        setRegistrationSuccess(true);
+        setSuccessMessage(response.message);
       } else {
-        response = await registerTeacher({
-          first_name: formData.firstName.trim(),
-          last_name: formData.lastName.trim(),
-          email: formData.email.trim(),
-          employee_id: formData.employeeId.trim(),
-          institution_name: formData.institutionName.trim(),
-          department: formData.department.trim() || undefined,
-          designation: formData.designation.trim() || undefined,
-          password: formData.password,
-          confirm_password: formData.confirmPassword,
-        });
-      }
+        // Supabase registration was successful but no session (email verification required)
+        // Still register with backend API
+        let response;
 
-      setRegistrationSuccess(true);
-      setSuccessMessage(response.message);
+        if (formData.role === 'student') {
+          response = await registerStudent({
+            first_name: formData.firstName.trim(),
+            last_name: formData.lastName.trim(),
+            email: formData.email.trim(),
+            student_id: formData.studentId.trim(),
+            institution_name: formData.institutionName.trim(),
+            password: formData.password,
+            confirm_password: formData.confirmPassword,
+          });
+        } else {
+          response = await registerTeacher({
+            first_name: formData.firstName.trim(),
+            last_name: formData.lastName.trim(),
+            email: formData.email.trim(),
+            employee_id: formData.employeeId.trim(),
+            institution_name: formData.institutionName.trim(),
+            department: formData.department.trim() || undefined,
+            designation: formData.designation.trim() || undefined,
+            password: formData.password,
+            confirm_password: formData.confirmPassword,
+          });
+        }
+
+        setRegistrationSuccess(true);
+        setSuccessMessage(response.message + ' Please check your email to verify your account.');
+      }
 
       // Redirect to login page after showing success message
       setTimeout(() => {
-        navigate('/login', { state: { registrationSuccess: true, message: response.message, role: formData.role } });
+        navigate('/login', { state: { registrationSuccess: true, message: successMessage, role: formData.role } });
       }, 2000);
     } catch (error) {
       setErrors({

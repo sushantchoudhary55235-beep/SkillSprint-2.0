@@ -22,6 +22,7 @@ from app.schemas.auth import (
     RefreshTokenRequest,
 )
 from app.services.auth_service import AuthService, get_auth_service
+from app.services.supabase_auth_service import SupabaseAuthService, get_supabase_auth_service
 from app.services.user_service import UserService, get_user_service
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])

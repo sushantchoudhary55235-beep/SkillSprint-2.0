@@ -253,6 +253,13 @@ class ApiService {
     };
   }
 
+  async linkSupabaseAccount(token: string, userId: string): Promise<void> {
+    await this.request('/supabase/link-account', {
+      method: 'POST',
+      body: JSON.stringify({ token, user_id: userId }),
+    });
+  }
+
   async refreshToken(): Promise<Token> {
     const token = this.getToken();
     if (!token) {

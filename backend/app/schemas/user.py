@@ -33,6 +33,11 @@ class UserUpdate(BaseModel):
     is_superuser: Optional[bool] = None
 
 
+class RoleChangeRequest(BaseModel):
+    """Role change request (admin only)."""
+    role: str = Field(..., description="Target role: student, teacher, admin")
+
+
 class UserInDB(UserBase):
     """User as stored in database (includes sensitive fields)."""
     id: UUID

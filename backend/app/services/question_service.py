@@ -3,9 +3,12 @@ Question Bank Service
 
 Handles question bank CRUD operations, permissions, visibility, and search.
 """
+import csv
+import hashlib
+import io
 import enum
 from datetime import datetime, timezone
-from typing import Optional, List, Tuple
+from typing import Optional, List, Tuple, Dict, Any
 from uuid import UUID
 
 from sqlalchemy import select, func, or_, and_, desc, asc
@@ -23,6 +26,12 @@ from app.models.question import (
     QuestionStatus,
     QuestionVisibility,
     TestCaseType,
+    QuestionApprovalHistory,
+    PracticeSession,
+    PracticeAttempt,
+    PracticeAnswer,
+    PracticeSessionStatus,
+    PracticeAttemptStatus,
 )
 from app.models.user import User, UserRole
 from app.models.teacher_profile import TeacherProfile
@@ -39,8 +48,14 @@ from app.schemas.question import (
     QuestionOptionUpdate,
     CodingTestCaseCreate,
     CodingTestCaseUpdate,
+    QuestionImportPreview,
+    QuestionImportPreviewRow,
+    QuestionImportResult,
+    QuestionImportTemplate,
+    RejectionCategory,
+    QuestionApprovalHistoryResponse,
 )
-from app.core.dependencies import get_current_active_user
+
 
 
 class QuestionPermissionError(Exception):
@@ -868,10 +883,20 @@ class QuestionService:
         if question.status != QuestionStatus.PENDING_APPROVAL:
             raise QuestionValidationError("Only PENDING_APPROVAL questions can be approved")
 
+        previous_status = question.status
         question.status = QuestionStatus.APPROVED
         question.reviewed_by = current_user.id
         question.reviewed_at = datetime.now(timezone.utc)
         question.updated_at = datetime.now(timezone.utc)
+
+        # Record approval history
+        history = QuestionApprovalHistory(
+            question_id=question.id,
+            previous_status=previous_status,
+            new_status=QuestionStatus.APPROVED,
+            actor_id=current_user.id,
+        )
+        db.add(history)
 
         await db.commit()
         await db.refresh(question)
@@ -884,6 +909,8 @@ class QuestionService:
         reason: str,
         current_user: User,
         teacher_profile: Optional[TeacherProfile] = None,
+        rejection_category: Optional[RejectionCategory] = None,
+        rejection_message: Optional[str] = None,
     ) -> Optional[Question]:
         """Reject question (PENDING_APPROVAL -> REJECTED)."""
         if not teacher_profile and current_user.role == UserRole.TEACHER:
@@ -902,11 +929,30 @@ class QuestionService:
         if not reason:
             raise QuestionValidationError("Rejection reason is required")
 
+        previous_status = question.status
         question.status = QuestionStatus.REJECTED
-        question.rejection_reason = reason
+        # Combine legacy reason with structured feedback for backward compatibility
+        if rejection_category or rejection_message:
+            structured_reason = f"[{rejection_category.value if rejection_category else 'other'}] {reason}"
+            if rejection_message:
+                structured_reason += f"\n\nDetails: {rejection_message}"
+            question.rejection_reason = structured_reason
+        else:
+            question.rejection_reason = reason
         question.reviewed_by = current_user.id
         question.reviewed_at = datetime.now(timezone.utc)
         question.updated_at = datetime.now(timezone.utc)
+
+        # Record approval history with structured feedback
+        history = QuestionApprovalHistory(
+            question_id=question.id,
+            previous_status=previous_status,
+            new_status=QuestionStatus.REJECTED,
+            actor_id=current_user.id,
+            rejection_category=rejection_category.value if rejection_category else None,
+            rejection_message=rejection_message,
+        )
+        db.add(history)
 
         await db.commit()
         await db.refresh(question)
@@ -1156,6 +1202,85 @@ class QuestionService:
         questions = list(result.scalars().all())
 
         return questions, total
+
+    async def get_approval_queue(
+        self,
+        db: AsyncSession,
+        params: QuestionListParams,
+        current_user: User,
+        teacher_profile: Optional[TeacherProfile] = None,
+    ) -> Tuple[List[Question], int]:
+        """
+        Get approval queue: questions with PENDING_APPROVAL status.
+
+        Applies institution filtering based on user role.
+        Only admins and institution admins can access.
+        """
+        if not teacher_profile and current_user.role == UserRole.TEACHER:
+            teacher_profile = await self._get_teacher_profile(db, current_user.id)
+
+        # Check permission: only admins and institution admins can view approval queue
+        if current_user.role != UserRole.ADMIN:
+            if not teacher_profile or not teacher_profile.institution_id:
+                raise QuestionPermissionError("Only admins and institution admins can view approval queue")
+
+        # Force status to PENDING_APPROVAL
+        params = params.model_copy(update={"status": [QuestionStatus.PENDING_APPROVAL]})
+
+        # For institution admins, filter to their institution's questions
+        if current_user.role != UserRole.ADMIN and teacher_profile and teacher_profile.institution_id:
+            # Add institution filter to params
+            # We need to filter by owner_id for institution-owned questions
+            # and by teacher's institution for teacher-owned questions with INSTITUTION visibility
+            pass  # The _apply_permission_filter will handle this
+
+        questions, total = await self.list_questions(db, params, current_user, teacher_profile)
+        return questions, total
+
+    async def get_approval_history(
+        self,
+        db: AsyncSession,
+        question_id: UUID,
+        current_user: User,
+        teacher_profile: Optional[TeacherProfile] = None,
+    ) -> List[QuestionApprovalHistory]:
+        """
+        Get approval history for a question.
+
+        Access controlled: only question owner, admins, and institution admins can view.
+        """
+        if not teacher_profile and current_user.role == UserRole.TEACHER:
+            teacher_profile = await self._get_teacher_profile(db, current_user.id)
+
+        question = await self.get_question_by_id(db, question_id, include_relations=False)
+        if not question:
+            raise QuestionValidationError("Question not found")
+
+        # Check read permission
+        if not await self._can_read_question(question, current_user, teacher_profile, db):
+            raise QuestionPermissionError("You don't have permission to view this question's history")
+
+        # For institution admins, ensure they can only view history for their institution's questions
+        if current_user.role != UserRole.ADMIN and teacher_profile and teacher_profile.institution_id:
+            if question.owner_type == "institution" and question.owner_id != teacher_profile.institution_id:
+                raise QuestionPermissionError("You can only view history for your institution's questions")
+            elif question.owner_type == "teacher":
+                # Check if the teacher owner is in the same institution
+                from app.models.teacher_profile import TeacherProfile as TP
+                result = await db.execute(
+                    select(TP).where(TP.id == question.owner_id)
+                )
+                owner_teacher = result.scalar_one_or_none()
+                if not owner_teacher or owner_teacher.institution_id != teacher_profile.institution_id:
+                    raise QuestionPermissionError("You can only view history for your institution's questions")
+
+        # Get approval history
+        result = await db.execute(
+            select(QuestionApprovalHistory)
+            .where(QuestionApprovalHistory.question_id == question_id)
+            .order_by(QuestionApprovalHistory.created_at.desc())
+        )
+        return list(result.scalars().all())
 
     def _apply_permission_filter(
         self,
@@ -1532,6 +1657,1163 @@ class QuestionService:
                 failed.append({"question_id": str(question_id), "error": str(e)})
 
         return successful, failed
+
+    # ==================== Bulk Import Methods ====================
+
+    def get_import_template(self) -> QuestionImportTemplate:
+        """Get the import template with column definitions."""
+        columns = [
+            # Common required columns
+            "title",
+            "stem",
+            "question_type",
+            "difficulty",
+            "explanation",
+            "category_id",
+            "estimated_time_seconds",
+            "points",
+            "is_important",
+            "visibility",
+            "tags",
+            # MCQ columns (up to 5 options)
+            "option_1_text",
+            "option_1_correct",
+            "option_1_explanation",
+            "option_2_text",
+            "option_2_correct",
+            "option_2_explanation",
+            "option_3_text",
+            "option_3_correct",
+            "option_3_explanation",
+            "option_4_text",
+            "option_4_correct",
+            "option_4_explanation",
+            "option_5_text",
+            "option_5_correct",
+            "option_5_explanation",
+            # Coding columns (up to 3 test cases)
+            "test_case_1_input",
+            "test_case_1_expected",
+            "test_case_1_type",
+            "test_case_1_weight",
+            "test_case_1_time_limit_ms",
+            "test_case_1_memory_limit_mb",
+            "test_case_1_description",
+            "test_case_2_input",
+            "test_case_2_expected",
+            "test_case_2_type",
+            "test_case_2_weight",
+            "test_case_2_time_limit_ms",
+            "test_case_2_memory_limit_mb",
+            "test_case_2_description",
+            "test_case_3_input",
+            "test_case_3_expected",
+            "test_case_3_type",
+            "test_case_3_weight",
+            "test_case_3_time_limit_ms",
+            "test_case_3_memory_limit_mb",
+            "test_case_3_description",
+        ]
+
+        column_descriptions = {
+            "title": "Short question identifier (required, max 300 chars)",
+            "stem": "Question body/statement (required, markdown supported)",
+            "question_type": "Question type: mcq_single, mcq_multi, coding, subjective (required)",
+            "difficulty": "Difficulty level: easy, medium, hard (default: medium)",
+            "explanation": "Answer explanation (markdown supported)",
+            "category_id": "Category UUID (optional)",
+            "estimated_time_seconds": "Estimated time to solve in seconds (default: 60)",
+            "points": "Points for this question (default: 1)",
+            "is_important": "Important placement question flag (default: false)",
+            "visibility": "Visibility: platform, institution, teacher_private (default: teacher_private)",
+            "tags": "Comma-separated tag names (e.g., 'easy,arrays,platform')",
+            "option_1_text": "MCQ option 1 text",
+            "option_1_correct": "MCQ option 1 correctness (true/false)",
+            "option_1_explanation": "MCQ option 1 explanation",
+            "option_2_text": "MCQ option 2 text",
+            "option_2_correct": "MCQ option 2 correctness (true/false)",
+            "option_2_explanation": "MCQ option 2 explanation",
+            "option_3_text": "MCQ option 3 text",
+            "option_3_correct": "MCQ option 3 correctness (true/false)",
+            "option_3_explanation": "MCQ option 3 explanation",
+            "option_4_text": "MCQ option 4 text",
+            "option_4_correct": "MCQ option 4 correctness (true/false)",
+            "option_4_explanation": "MCQ option 4 explanation",
+            "option_5_text": "MCQ option 5 text",
+            "option_5_correct": "MCQ option 5 correctness (true/false)",
+            "option_5_explanation": "MCQ option 5 explanation",
+            "test_case_1_input": "Coding test case 1 input (JSON string)",
+            "test_case_1_expected": "Coding test case 1 expected output (JSON string)",
+            "test_case_1_type": "Test case type: sample, hidden, edge (default: hidden)",
+            "test_case_1_weight": "Test case weight for scoring (default: 1)",
+            "test_case_1_time_limit_ms": "Time limit in milliseconds (default: 2000)",
+            "test_case_1_memory_limit_mb": "Memory limit in MB (default: 256)",
+            "test_case_1_description": "Description for sample test cases",
+            "test_case_2_input": "Coding test case 2 input (JSON string)",
+            "test_case_2_expected": "Coding test case 2 expected output (JSON string)",
+            "test_case_2_type": "Test case type: sample, hidden, edge (default: hidden)",
+            "test_case_2_weight": "Test case weight for scoring (default: 1)",
+            "test_case_2_time_limit_ms": "Time limit in milliseconds (default: 2000)",
+            "test_case_2_memory_limit_mb": "Memory limit in MB (default: 256)",
+            "test_case_2_description": "Description for sample test cases",
+            "test_case_3_input": "Coding test case 3 input (JSON string)",
+            "test_case_3_expected": "Coding test case 3 expected output (JSON string)",
+            "test_case_3_type": "Test case type: sample, hidden, edge (default: hidden)",
+            "test_case_3_weight": "Test case weight for scoring (default: 1)",
+            "test_case_3_time_limit_ms": "Time limit in milliseconds (default: 2000)",
+            "test_case_3_memory_limit_mb": "Memory limit in MB (default: 256)",
+            "test_case_3_description": "Description for sample test cases",
+        }
+
+        example_row = {
+            "title": "Two Sum Problem",
+            "stem": "Given an array of integers, return indices of the two numbers such that they add up to a specific target.",
+            "question_type": "coding",
+            "difficulty": "easy",
+            "explanation": "Use a hash map to store complements.",
+            "category_id": "",
+            "estimated_time_seconds": "300",
+            "points": "5",
+            "is_important": "false",
+            "visibility": "institution",
+            "tags": "easy,arrays,platform",
+            "test_case_1_input": '{"nums": [2,7,11,15], "target": 9}',
+            "test_case_1_expected": '[0,1]',
+            "test_case_1_type": "sample",
+            "test_case_1_weight": "1",
+            "test_case_1_time_limit_ms": "2000",
+            "test_case_1_memory_limit_mb": "256",
+            "test_case_1_description": "Example case",
+            "test_case_2_input": '{"nums": [3,2,4], "target": 6}',
+            "test_case_2_expected": '[1,2]',
+            "test_case_2_type": "hidden",
+            "test_case_2_weight": "2",
+            "test_case_2_time_limit_ms": "2000",
+            "test_case_2_memory_limit_mb": "256",
+        }
+
+        required_columns = ["title", "stem", "question_type"]
+        mcq_columns = [c for c in columns if c.startswith("option_")]
+        coding_columns = [c for c in columns if c.startswith("test_case_")]
+        subjective_columns = []  # No special columns for subjective
+
+        return QuestionImportTemplate(
+            columns=columns,
+            example_row=example_row,
+            column_descriptions=column_descriptions,
+            required_columns=required_columns,
+            mcq_columns=mcq_columns,
+            coding_columns=coding_columns,
+            subjective_columns=subjective_columns,
+        )
+
+    def _compute_stem_hash(self, stem: str, question_type: str, owner_id: Optional[UUID]) -> str:
+        """Compute a hash for duplicate detection based on stem, type, and owner."""
+        content = f"{stem.strip().lower()}|{question_type}|{owner_id or ''}"
+        return hashlib.sha256(content.encode()).hexdigest()[:16]
+
+    async def _parse_import_file(
+        self,
+        file_content: bytes,
+        filename: str,
+    ) -> List[Dict[str, Any]]:
+        """Parse CSV or Excel file and return list of row dictionaries.
+
+        Ensures all values are strings (empty string for missing/None values)
+        to prevent AttributeError when calling .strip() in validation.
+        """
+        rows = []
+
+        if filename.lower().endswith('.csv'):
+            # Parse CSV
+            content = file_content.decode('utf-8-sig')  # Handle BOM
+            reader = csv.DictReader(io.StringIO(content))
+            for row in reader:
+                # Clean up keys and values - ensure all values are strings
+                cleaned_row = {}
+                for k, v in row.items():
+                    key = k.strip() if k else ""
+                    # Convert None to empty string, strip strings, convert other types to string
+                    if v is None:
+                        value = ""
+                    elif isinstance(v, str):
+                        value = v.strip()
+                    else:
+                        value = str(v).strip()
+                    cleaned_row[key] = value
+                rows.append(cleaned_row)
+        elif filename.lower().endswith(('.xlsx', '.xls')):
+            # Parse Excel using openpyxl
+            try:
+                import openpyxl
+            except ImportError:
+                raise QuestionValidationError("openpyxl is required for Excel import. Install with: pip install openpyxl")
+
+            workbook = openpyxl.load_workbook(io.BytesIO(file_content), read_only=True)
+            sheet = workbook.active
+
+            headers = []
+            for i, row in enumerate(sheet.iter_rows(values_only=True)):
+                if i == 0:
+                    headers = [str(cell).strip() if cell else "" for cell in row]
+                else:
+                    row_dict = {}
+                    for j, cell in enumerate(row):
+                        if j < len(headers) and headers[j]:
+                            # Ensure value is always a string
+                            if cell is None:
+                                value = ""
+                            else:
+                                value = str(cell).strip()
+                            row_dict[headers[j]] = value
+                    if any(row_dict.values()):  # Skip empty rows
+                        rows.append(row_dict)
+
+            workbook.close()
+        else:
+            raise QuestionValidationError("Unsupported file format. Use CSV or Excel (.xlsx, .xls)")
+
+        return rows
+
+    async def _validate_import_row(
+        self,
+        db: AsyncSession,
+        row: Dict[str, Any],
+        row_number: int,
+        current_user: User,
+        teacher_profile: Optional[TeacherProfile],
+    ) -> Tuple[bool, List[str], List[str], Dict[str, Any]]:
+        """Validate a single import row. Returns (is_valid, errors, warnings, parsed_data)."""
+        errors = []
+        warnings = []
+        parsed = {}
+
+        # Required fields
+        title = row.get("title", "").strip()
+        stem = row.get("stem", "").strip()
+        question_type_str = row.get("question_type", "").strip().lower()
+
+        if not title:
+            errors.append("title is required")
+        if not stem:
+            errors.append("stem is required")
+        if not question_type_str:
+            errors.append("question_type is required")
+        elif question_type_str not in ("mcq_single", "mcq_multi", "coding", "subjective"):
+            errors.append(f"Invalid question_type: {question_type_str}. Must be one of: mcq_single, mcq_multi, coding, subjective")
+
+        if errors:
+            return False, errors, warnings, parsed
+
+        # Parse question type
+        question_type = QuestionType(question_type_str)
+
+        # Parse difficulty
+        difficulty = row.get("difficulty", "medium").strip().lower()
+        if difficulty not in ("easy", "medium", "hard"):
+            warnings.append(f"Invalid difficulty '{difficulty}', using 'medium'")
+            difficulty = "medium"
+
+        # Parse visibility
+        visibility_str = row.get("visibility", "teacher_private").strip().lower()
+        try:
+            visibility = QuestionVisibility(visibility_str)
+        except ValueError:
+            warnings.append(f"Invalid visibility '{visibility_str}', using 'teacher_private'")
+            visibility = QuestionVisibility.TEACHER_PRIVATE
+
+        # Validate visibility matches owner type
+        owner_type, owner_id = self._resolve_ownership(current_user, teacher_profile)
+        try:
+            self._validate_visibility(visibility, owner_type, owner_id)
+        except QuestionValidationError as e:
+            errors.append(str(e))
+
+        # Parse optional fields
+        explanation = row.get("explanation", "").strip() or None
+
+        category_id_str = row.get("category_id", "").strip()
+        category_id = UUID(category_id_str) if category_id_str else None
+
+        # Validate category exists and is active (if provided)
+        if category_id:
+            category = await self.get_category_by_id(db, category_id)
+            if not category or not category.is_active:
+                errors.append("Invalid or inactive category")
+
+        try:
+            estimated_time_seconds = int(row.get("estimated_time_seconds", 60))
+            if estimated_time_seconds < 10 or estimated_time_seconds > 3600:
+                warnings.append(f"estimated_time_seconds {estimated_time_seconds} out of range [10, 3600], using 60")
+                estimated_time_seconds = 60
+        except (ValueError, TypeError):
+            warnings.append("Invalid estimated_time_seconds, using 60")
+            estimated_time_seconds = 60
+
+        try:
+            points = int(row.get("points", 1))
+            if points < 1 or points > 100:
+                warnings.append(f"points {points} out of range [1, 100], using 1")
+                points = 1
+        except (ValueError, TypeError):
+            warnings.append("Invalid points, using 1")
+            points = 1
+
+        is_important = row.get("is_important", "false").strip().lower() in ("true", "1", "yes")
+
+        # Parse tags
+        tags_str = row.get("tags", "").strip()
+        tag_names = [t.strip() for t in tags_str.split(",") if t.strip()] if tags_str else []
+
+        # Type-specific validation
+        options = []
+        test_cases = []
+
+        if question_type in (QuestionType.MCQ_SINGLE, QuestionType.MCQ_MULTI):
+            # Parse options (up to 5)
+            for i in range(1, 6):
+                text = row.get(f"option_{i}_text", "").strip()
+                if text:
+                    correct_str = row.get(f"option_{i}_correct", "").strip().lower()
+                    is_correct = correct_str in ("true", "1", "yes") if correct_str else False
+                    explanation_opt = row.get(f"option_{i}_explanation", "").strip() or None
+                    options.append({
+                        "text": text,
+                        "is_correct": is_correct,
+                        "explanation": explanation_opt,
+                        "sort_order": i,
+                    })
+
+            # Validate MCQ options
+            if len(options) < 2:
+                errors.append(f"MCQ questions require at least 2 options, found {len(options)}")
+            if question_type == QuestionType.MCQ_SINGLE:
+                correct_count = sum(1 for opt in options if opt["is_correct"])
+                if correct_count != 1:
+                    errors.append(f"MCQ_SINGLE requires exactly 1 correct option, found {correct_count}")
+            else:  # MCQ_MULTI
+                if not any(opt["is_correct"] for opt in options):
+                    errors.append("MCQ_MULTI requires at least 1 correct option")
+
+        elif question_type == QuestionType.CODING:
+            # Parse test cases (up to 3)
+            for i in range(1, 4):
+                input_data = row.get(f"test_case_{i}_input", "").strip()
+                expected_output = row.get(f"test_case_{i}_expected", "").strip()
+                if input_data or expected_output:
+                    if not input_data:
+                        errors.append(f"test_case_{i}_input is required when test_case_{i}_expected is provided")
+                    if not expected_output:
+                        errors.append(f"test_case_{i}_expected is required when test_case_{i}_input is provided")
+
+                    test_type_str = row.get(f"test_case_{i}_type", "hidden").strip().lower()
+                    try:
+                        test_type = TestCaseType(test_type_str)
+                    except ValueError:
+                        warnings.append(f"Invalid test_case_{i}_type '{test_type_str}', using 'hidden'")
+                        test_type = TestCaseType.HIDDEN
+
+                    try:
+                        weight = int(row.get(f"test_case_{i}_weight", 1))
+                        if weight < 1 or weight > 10:
+                            warnings.append(f"test_case_{i}_weight {weight} out of range [1, 10], using 1")
+                            weight = 1
+                    except (ValueError, TypeError):
+                        weight = 1
+
+                    try:
+                        time_limit_ms = int(row.get(f"test_case_{i}_time_limit_ms", 2000))
+                        if time_limit_ms < 100 or time_limit_ms > 30000:
+                            warnings.append(f"test_case_{i}_time_limit_ms {time_limit_ms} out of range [100, 30000], using 2000")
+                            time_limit_ms = 2000
+                    except (ValueError, TypeError):
+                        time_limit_ms = 2000
+
+                    try:
+                        memory_limit_mb = int(row.get(f"test_case_{i}_memory_limit_mb", 256))
+                        if memory_limit_mb < 64 or memory_limit_mb > 1024:
+                            warnings.append(f"test_case_{i}_memory_limit_mb {memory_limit_mb} out of range [64, 1024], using 256")
+                            memory_limit_mb = 256
+                    except (ValueError, TypeError):
+                        memory_limit_mb = 256
+
+                    description = row.get(f"test_case_{i}_description", "").strip() or None
+
+                    test_cases.append({
+                        "input_data": input_data,
+                        "expected_output": expected_output,
+                        "test_case_type": test_type,
+                        "weight": weight,
+                        "time_limit_ms": time_limit_ms,
+                        "memory_limit_mb": memory_limit_mb,
+                        "description": description,
+                        "sort_order": i,
+                    })
+
+            if len(test_cases) == 0:
+                errors.append("CODING questions require at least 1 test case")
+
+        elif question_type == QuestionType.SUBJECTIVE:
+            # Subjective questions should not have options or test cases
+            for i in range(1, 6):
+                if row.get(f"option_{i}_text", "").strip():
+                    warnings.append(f"SUBJECTIVE questions ignore option_{i}_text")
+            for i in range(1, 4):
+                if row.get(f"test_case_{i}_input", "").strip() or row.get(f"test_case_{i}_expected", "").strip():
+                    warnings.append(f"SUBJECTIVE questions ignore test_case_{i}")
+
+        is_valid = len(errors) == 0
+
+        parsed = {
+            "title": title,
+            "stem": stem,
+            "question_type": question_type,
+            "difficulty": difficulty,
+            "explanation": explanation,
+            "category_id": category_id,
+            "visibility": visibility,
+            "estimated_time_seconds": estimated_time_seconds,
+            "points": points,
+            "is_important": is_important,
+            "tag_names": tag_names,
+            "options": options,
+            "test_cases": test_cases,
+        }
+
+        return is_valid, errors, warnings, parsed
+
+    async def preview_import(
+        self,
+        db: AsyncSession,
+        file_content: bytes,
+        filename: str,
+        current_user: User,
+        teacher_profile: Optional[TeacherProfile] = None,
+    ) -> QuestionImportPreview:
+        """Preview import: parse and validate file without creating questions."""
+        rows = await self._parse_import_file(file_content, filename)
+
+        preview_rows = []
+        valid_count = 0
+        invalid_count = 0
+
+        # Get columns from first row
+        columns_detected = list(rows[0].keys()) if rows else []
+        template = self.get_import_template()
+        missing_required = [c for c in template.required_columns if c not in columns_detected]
+
+        for i, row in enumerate(rows, 1):
+            is_valid, errors, warnings, parsed = await self._validate_import_row(db, row, i, current_user, teacher_profile)
+
+            if is_valid:
+                valid_count += 1
+            else:
+                invalid_count += 1
+
+            preview_rows.append(QuestionImportPreviewRow(
+                row_number=i,
+                data=row,
+                is_valid=is_valid,
+                errors=errors,
+                warnings=warnings,
+            ))
+
+        return QuestionImportPreview(
+            total_rows=len(rows),
+            valid_rows=valid_count,
+            invalid_rows=invalid_count,
+            rows=preview_rows,
+            columns_detected=columns_detected,
+            missing_required_columns=missing_required,
+        )
+
+    async def bulk_import_questions(
+        self,
+        db: AsyncSession,
+        file_content: bytes,
+        filename: str,
+        current_user: User,
+        teacher_profile: Optional[TeacherProfile] = None,
+    ) -> QuestionImportResult:
+        """Bulk import questions from CSV/Excel with transaction rollback on failure."""
+        # Check student permission - only teachers, admins can import
+        if current_user.role == UserRole.STUDENT:
+            raise QuestionPermissionError("Students cannot import questions")
+
+        # Parse and validate all rows first
+        preview = await self.preview_import(db, file_content, filename, current_user, teacher_profile)
+
+        if preview.valid_rows == 0:
+            return QuestionImportResult(
+                accepted=0,
+                rejected=[{"row": r.row_number, "errors": r.errors, "data": r.data} for r in preview.rows if not r.is_valid],
+                questions=[],
+            )
+
+        # Get owner info
+        owner_type, owner_id = self._resolve_ownership(current_user, teacher_profile)
+
+        # Check for duplicates within the import and against existing questions
+        stem_hashes_in_import = set()
+        existing_hashes = set()
+
+        # Get existing stem hashes for this owner
+        existing_questions = await db.execute(
+            select(Question.stem, Question.question_type).where(
+                and_(
+                    Question.owner_type == owner_type,
+                    Question.owner_id == owner_id,
+                )
+            )
+        )
+        for stem, qtype in existing_questions:
+            existing_hashes.add(self._compute_stem_hash(stem, qtype.value, owner_id))
+
+        rejected = []
+        created_question_ids = []
+
+        # Process valid rows in a transaction
+        try:
+            for row_preview in preview.rows:
+                if not row_preview.is_valid:
+                    rejected.append({
+                        "row": row_preview.row_number,
+                        "errors": row_preview.errors,
+                        "data": row_preview.data,
+                    })
+                    continue
+
+                # Re-validate and parse (could cache from preview but re-doing for safety)
+                is_valid, errors, warnings, parsed = await self._validate_import_row(
+                    db, row_preview.data, row_preview.row_number, current_user, teacher_profile
+                )
+
+                if not is_valid:
+                    rejected.append({
+                        "row": row_preview.row_number,
+                        "errors": errors,
+                        "data": row_preview.data,
+                    })
+                    continue
+
+                # Check duplicate within import
+                stem_hash = self._compute_stem_hash(
+                    parsed["stem"],
+                    parsed["question_type"].value,
+                    owner_id
+                )
+                if stem_hash in stem_hashes_in_import:
+                    rejected.append({
+                        "row": row_preview.row_number,
+                        "errors": ["Duplicate stem within import (same question type and owner)"],
+                        "data": row_preview.data,
+                    })
+                    continue
+                stem_hashes_in_import.add(stem_hash)
+
+                # Check duplicate against existing questions
+                if stem_hash in existing_hashes:
+                    rejected.append({
+                        "row": row_preview.row_number,
+                        "errors": ["Question with same stem, type, and owner already exists"],
+                        "data": row_preview.data,
+                    })
+                    continue
+
+                # Create question using existing create_question logic
+                # Build QuestionCreate object
+                from app.schemas.question import (
+                    QuestionCreate,
+                    QuestionOptionCreate,
+                    CodingTestCaseCreate,
+                )
+
+                # Resolve tag IDs from names
+                tag_ids = []
+                for tag_name in parsed["tag_names"]:
+                    tag = await self.get_tag_by_name(db, tag_name)
+                    if tag:
+                        tag_ids.append(tag.id)
+                    else:
+                        # Create custom tag if it doesn't exist and user is teacher
+                        if teacher_profile:
+                            try:
+                                tag = await self.create_tag(
+                                    db, tag_name, "topic", f"Imported tag: {tag_name}",
+                                    is_system=False, created_by=teacher_profile.id
+                                )
+                                tag_ids.append(tag.id)
+                            except QuestionValidationError:
+                                pass  # Tag might have been created concurrently
+
+                question_create = QuestionCreate(
+                    title=parsed["title"],
+                    stem=parsed["stem"],
+                    explanation=parsed["explanation"],
+                    question_type=parsed["question_type"],
+                    difficulty=parsed["difficulty"],
+                    category_id=parsed["category_id"],
+                    visibility=parsed["visibility"],
+                    estimated_time_seconds=parsed["estimated_time_seconds"],
+                    points=parsed["points"],
+                    is_important=parsed["is_important"],
+                    options=[
+                        QuestionOptionCreate(**opt) for opt in parsed["options"]
+                    ],
+                    test_cases=[
+                        CodingTestCaseCreate(**tc) for tc in parsed["test_cases"]
+                    ],
+                    tag_ids=tag_ids,
+                )
+
+                question = await self.create_question(db, question_create, current_user, teacher_profile)
+                created_question_ids.append(question.id)
+                existing_hashes.add(stem_hash)
+
+            await db.commit()
+
+        except Exception as e:
+            await db.rollback()
+            # If we get here, something went wrong - reject all
+            return QuestionImportResult(
+                accepted=0,
+                rejected=[{"row": r.row_number, "errors": [f"Transaction failed: {str(e)}"], "data": r.data} for r in preview.rows if r.is_valid],
+                questions=[],
+            )
+
+        return QuestionImportResult(
+            accepted=len(created_question_ids),
+            rejected=rejected,
+            questions=created_question_ids,
+        )
+
+    # ==================== Practice Session Methods ====================
+
+    def _validate_student(self, current_user: User):
+        """Ensure current user is a student."""
+        if current_user.role != UserRole.STUDENT:
+            raise QuestionPermissionError("Only students can access practice sessions")
+
+    async def _get_student_profile(
+        self,
+        db: AsyncSession,
+        student_id: UUID,
+    ) -> Optional["StudentProfile"]:
+        """Get student profile for user."""
+        from app.models.student_profile import StudentProfile
+        result = await db.execute(
+            select(StudentProfile).where(StudentProfile.user_id == student_id)
+        )
+        return result.scalar_one_or_none()
+
+    async def _get_eligible_questions(
+        self,
+        db: AsyncSession,
+        student_id: UUID,
+        filters: Optional[dict],
+        exclude_question_ids: List[UUID],
+    ) -> List[Question]:
+        """Get questions eligible for practice based on filters and visibility."""
+        from app.models.student_profile import StudentProfile
+
+        # Get student profile for institution filtering
+        student_profile = await self._get_student_profile(db, student_id)
+
+        # Build base query for approved questions only
+        query = select(Question).where(Question.status == QuestionStatus.APPROVED).options(
+            selectinload(Question.category),
+            selectinload(Question.options),
+            selectinload(Question.test_cases.and_(CodingTestCase.test_case_type == TestCaseType.SAMPLE)),
+            selectinload(Question.tags).selectinload(QuestionTagLink.tag),
+        )
+
+        # Apply visibility filter for student
+        query = self._apply_student_visibility_filter(query, student_id, student_profile)
+
+        # Apply filters
+        if filters:
+            # Difficulty filter
+            if filters.get("difficulty"):
+                difficulties = filters["difficulty"]
+                if isinstance(difficulties, str):
+                    difficulties = [difficulties]
+                query = query.where(Question.difficulty.in_(difficulties))
+
+            # Question type filter
+            if filters.get("question_types"):
+                qtypes = filters["question_types"]
+                if isinstance(qtypes, str):
+                    qtypes = [qtypes]
+                query = query.where(Question.question_type.in_([QuestionType(qt) for qt in qtypes]))
+
+            # Category filter (match path prefix)
+            if filters.get("category_ids"):
+                category_ids = filters["category_ids"]
+                if isinstance(category_ids, str):
+                    category_ids = [category_ids]
+                # For simplicity, use exact match; could expand to subtree
+                query = query.where(Question.category_id.in_([UUID(cid) for cid in category_ids]))
+
+            # Category path filter
+            if filters.get("category_path"):
+                query = query.where(Question.category.has(QuestionCategory.path.like(f"{filters['category_path']}%")))
+
+            # Tag filter
+            if filters.get("tag_ids"):
+                for tag_id in filters["tag_ids"]:
+                    query = query.where(Question.tags.any(QuestionTagLink.tag_id == UUID(tag_id)))
+
+            # Max questions - we'll limit in Python after randomization
+            # Time limit - handled at session level
+
+        # Exclude already attempted questions
+        if exclude_question_ids:
+            query = query.where(~Question.id.in_(exclude_question_ids))
+
+        # Randomize and limit
+        # Use RANDOM() for SQLite/PostgreSQL compatibility
+        from sqlalchemy import text
+        query = query.order_by(text("RANDOM()"))
+
+        max_questions = filters.get("max_questions", 10) if filters else 10
+        query = query.limit(max_questions)
+
+        result = await db.execute(query)
+        return list(result.scalars().all())
+
+    def _apply_student_visibility_filter(
+        self,
+        query,
+        student_id: UUID,
+        student_profile: Optional["StudentProfile"],
+    ):
+        """Apply visibility filter for student access to questions."""
+        from sqlalchemy import or_, and_, exists
+        from app.models.teacher_profile import TeacherProfile as TP
+
+        conditions = []
+
+        # Platform questions always visible
+        conditions.append(Question.visibility == QuestionVisibility.PLATFORM)
+
+        # Institution questions for student's institution
+        if student_profile and student_profile.institution_id:
+            # Institution-owned questions
+            conditions.append(
+                and_(
+                    Question.visibility == QuestionVisibility.INSTITUTION,
+                    Question.owner_type == "institution",
+                    Question.owner_id == student_profile.institution_id,
+                )
+            )
+            # Teacher-owned questions with INSTITUTION visibility where owner teacher is in same institution
+            conditions.append(
+                and_(
+                    Question.visibility == QuestionVisibility.INSTITUTION,
+                    Question.owner_type == "teacher",
+                    exists().where(
+                        and_(
+                            TP.id == Question.owner_id,
+                            TP.institution_id == student_profile.institution_id,
+                        )
+                    ),
+                )
+            )
+
+        if conditions:
+            query = query.where(or_(*conditions))
+
+        return query
+
+    def _score_answer(
+        self,
+        question: Question,
+        answer_data: dict,
+    ) -> Tuple[bool, Optional[float], Optional[dict]]:
+        """Score an answer based on question type. Returns (is_correct, score, scoring_details)."""
+        qtype = question.question_type
+
+        if qtype == QuestionType.MCQ_SINGLE:
+            return self._score_mcq_single(question, answer_data)
+        elif qtype == QuestionType.MCQ_MULTI:
+            return self._score_mcq_multi(question, answer_data)
+        elif qtype == QuestionType.CODING:
+            return self._score_coding(question, answer_data)
+        elif qtype == QuestionType.SUBJECTIVE:
+            return self._score_subjective(question, answer_data)
+        else:
+            return False, 0.0, {"error": "Unknown question type"}
+
+    def _score_mcq_single(
+        self,
+        question: Question,
+        answer_data: dict,
+    ) -> Tuple[bool, Optional[float], Optional[dict]]:
+        """Score MCQ single answer."""
+        selected = answer_data.get("selected_option")
+        if not selected:
+            return False, 0.0, {"error": "No option selected"}
+
+        # Find the correct option
+        correct_option = next((opt for opt in question.options if opt.is_correct), None)
+        if not correct_option:
+            return False, 0.0, {"error": "No correct option defined"}
+
+        is_correct = str(selected) == str(correct_option.id)
+        score = 1.0 if is_correct else 0.0
+
+        return is_correct, score, {
+            "selected_option_id": str(selected),
+            "correct_option_id": str(correct_option.id),
+            "explanation": correct_option.explanation,
+        }
+
+    def _score_mcq_multi(
+        self,
+        question: Question,
+        answer_data: dict,
+    ) -> Tuple[bool, Optional[float], Optional[dict]]:
+        """Score MCQ multiple answer."""
+        selected = answer_data.get("selected_options", [])
+        if not isinstance(selected, list):
+            selected = [selected] if selected else []
+
+        # Get all correct option IDs
+        correct_ids = {str(opt.id) for opt in question.options if opt.is_correct}
+        selected_ids = {str(s) for s in selected}
+
+        # Full credit only if exactly matches
+        is_correct = selected_ids == correct_ids
+
+        # Partial credit: proportion of correct selections
+        if correct_ids:
+            correct_selected = len(selected_ids & correct_ids)
+            incorrect_selected = len(selected_ids - correct_ids)
+            max_possible = len(correct_ids)
+            # Score = (correct - incorrect/2) / max_possible, floored at 0
+            partial = max(0, (correct_selected - incorrect_selected * 0.5) / max_possible)
+            score = 1.0 if is_correct else partial
+        else:
+            score = 0.0
+
+        return is_correct, score, {
+            "selected_option_ids": list(selected_ids),
+            "correct_option_ids": list(correct_ids),
+            "partial_score": score if not is_correct else None,
+        }
+
+    def _score_coding(
+        self,
+        question: Question,
+        answer_data: dict,
+    ) -> Tuple[bool, Optional[float], Optional[dict]]:
+        """Score coding question.
+
+        Note: Actual code execution is handled asynchronously by a separate service.
+        This method provides the framework for when results are available.
+        """
+        # For now, return pending status - actual scoring happens async
+        code = answer_data.get("code", "")
+        language = answer_data.get("language", "python")
+
+        # If this is a submission with pre-computed results (from async judge)
+        if "test_results" in answer_data:
+            test_results = answer_data["test_results"]
+            passed = sum(1 for r in test_results if r.get("passed"))
+            total = len(test_results)
+            score = passed / total if total > 0 else 0.0
+            is_correct = score == 1.0
+            return is_correct, score, {
+                "test_results": test_results,
+                "test_cases_passed": passed,
+                "test_cases_total": total,
+                "code": code,
+                "language": language,
+            }
+
+        # No test results yet - return pending
+        return False, None, {
+            "status": "pending",
+            "message": "Code execution queued",
+            "code": code,
+            "language": language,
+        }
+
+    def _score_subjective(
+        self,
+        question: Question,
+        answer_data: dict,
+    ) -> Tuple[bool, Optional[float], Optional[dict]]:
+        """Score subjective question - requires manual grading."""
+        text = answer_data.get("text", "")
+
+        return False, None, {
+            "status": "pending_manual",
+            "message": "Awaiting teacher review",
+            "submitted_text": text[:500] if text else "",
+        }
+
+    async def start_practice_session(
+        self,
+        db: AsyncSession,
+        student_id: UUID,
+        mode: str,
+        filters: Optional[dict] = None,
+    ) -> PracticeSession:
+        """Start a new practice session for a student."""
+        # Get eligible questions to determine total
+        questions = await self._get_eligible_questions(db, student_id, filters, [])
+
+        session = PracticeSession(
+            student_id=student_id,
+            mode=mode,
+            filters=filters,
+            status=PracticeSessionStatus.IN_PROGRESS,
+            total_questions=len(questions),
+            questions_answered=0,
+            correct_count=0,
+            score=None,
+            time_spent_seconds=0,
+        )
+        db.add(session)
+        await db.flush()
+
+        # Create initial attempts (SKIPPED status) for each question
+        for i, question in enumerate(questions):
+            attempt = PracticeAttempt(
+                session_id=session.id,
+                question_id=question.id,
+                question_version=question.version,
+                attempt_number=1,
+                status=PracticeAttemptStatus.SKIPPED,
+                points_earned=None,
+                time_spent_seconds=0,
+            )
+            db.add(attempt)
+
+        await db.commit()
+        await db.refresh(session)
+        return session
+
+    async def get_practice_session(
+        self,
+        db: AsyncSession,
+        session_id: UUID,
+        student_id: UUID,
+    ) -> Optional[PracticeSession]:
+        """Get practice session by ID (must belong to student)."""
+        result = await db.execute(
+            select(PracticeSession).where(
+                and_(
+                    PracticeSession.id == session_id,
+                    PracticeSession.student_id == student_id,
+                )
+            ).options(
+                selectinload(PracticeSession.attempts).selectinload(PracticeAttempt.answers),
+                selectinload(PracticeSession.attempts).selectinload(PracticeAttempt.question),
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def get_practice_sessions(
+        self,
+        db: AsyncSession,
+        student_id: UUID,
+        status: Optional[PracticeSessionStatus] = None,
+        skip: int = 0,
+        limit: int = 20,
+    ) -> Tuple[List[PracticeSession], int]:
+        """Get student's practice session history."""
+        query = select(PracticeSession).where(PracticeSession.student_id == student_id)
+
+        if status:
+            query = query.where(PracticeSession.status == status)
+
+        # Count total
+        count_query = select(func.count()).select_from(query.subquery())
+        total_result = await db.execute(count_query)
+        total = total_result.scalar()
+
+        query = query.order_by(desc(PracticeSession.started_at))
+        query = query.offset(skip).limit(limit)
+
+        result = await db.execute(query)
+        return list(result.scalars().all()), total
+
+    async def get_next_question(
+        self,
+        db: AsyncSession,
+        session_id: UUID,
+        student_id: UUID,
+    ) -> Optional[Tuple[PracticeAttempt, Question]]:
+        """Get the next unanswered question in the session."""
+        session = await self.get_practice_session(db, session_id, student_id)
+        if not session:
+            return None
+
+        if session.status != PracticeSessionStatus.IN_PROGRESS:
+            raise QuestionValidationError("Session is not in progress")
+
+        # Find first SKIPPED attempt
+        for attempt in session.attempts:
+            if attempt.status == PracticeAttemptStatus.SKIPPED:
+                # Load question with student-safe relations
+                question = await self.get_question_by_id(db, attempt.question_id, include_relations=True)
+                if question:
+                    return attempt, question
+        return None
+
+    async def submit_answer(
+        self,
+        db: AsyncSession,
+        session_id: UUID,
+        student_id: UUID,
+        attempt_id: UUID,
+        answer_data: dict,
+        time_spent_seconds: int,
+    ) -> Tuple[PracticeAttempt, PracticeAnswer]:
+        """Submit an answer for an attempt."""
+        session = await self.get_practice_session(db, session_id, student_id)
+        if not session:
+            raise QuestionValidationError("Session not found")
+
+        if session.status != PracticeSessionStatus.IN_PROGRESS:
+            raise QuestionValidationError("Session is not in progress")
+
+        # Find the attempt
+        attempt = None
+        for a in session.attempts:
+            if a.id == attempt_id:
+                attempt = a
+                break
+
+        if not attempt:
+            raise QuestionValidationError("Attempt not found in session")
+
+        if attempt.status != PracticeAttemptStatus.SKIPPED:
+            raise QuestionValidationError("Answer already submitted for this question")
+
+        # Load question for scoring
+        question = await self.get_question_by_id(db, attempt.question_id, include_relations=True)
+        if not question:
+            raise QuestionValidationError("Question not found")
+
+        # Score the answer
+        is_correct, score, scoring_details = self._score_answer(question, answer_data)
+
+        # Determine attempt status
+        if question.question_type == QuestionType.CODING:
+            if scoring_details and scoring_details.get("status") == "pending":
+                attempt_status = PracticeAttemptStatus.SKIPPED  # Keep as skipped until async result
+            elif score is not None:
+                attempt_status = PracticeAttemptStatus.CORRECT if score == 1.0 else (
+                    PracticeAttemptStatus.PARTIAL if score > 0 else PracticeAttemptStatus.INCORRECT
+                )
+            else:
+                attempt_status = PracticeAttemptStatus.SKIPPED
+        elif question.question_type == QuestionType.SUBJECTIVE:
+            attempt_status = PracticeAttemptStatus.SKIPPED  # Awaiting manual grade
+        else:
+            # MCQ - immediate result
+            if is_correct:
+                attempt_status = PracticeAttemptStatus.CORRECT
+            else:
+                attempt_status = PracticeAttemptStatus.INCORRECT
+
+        # Update attempt
+        attempt.status = attempt_status
+        attempt.points_earned = score if score is not None else None
+        attempt.time_spent_seconds = time_spent_seconds
+        attempt.submitted_at = datetime.now(timezone.utc)
+
+        # Create answer record
+        answer = PracticeAnswer(
+            attempt_id=attempt.id,
+            question_id=question.id,
+            answer_data=answer_data,
+            is_correct=is_correct,
+            score=score if score is not None else None,
+            scoring_details=scoring_details,
+        )
+        db.add(answer)
+
+        # Update session progress if this was an MCQ (immediate) or completed coding
+        if attempt_status != PracticeAttemptStatus.SKIPPED:
+            session.questions_answered += 1
+            if is_correct:
+                session.correct_count += 1
+            session.time_spent_seconds += time_spent_seconds
+
+            # Check if session is complete
+            if session.questions_answered >= session.total_questions:
+                session.status = PracticeSessionStatus.COMPLETED
+                session.completed_at = datetime.now(timezone.utc)
+                # Calculate final score
+                if session.total_questions > 0:
+                    session.score = (session.correct_count / session.total_questions) * 100.0
+
+        await db.commit()
+        await db.refresh(attempt)
+        await db.refresh(answer)
+        return attempt, answer
+
+    async def complete_session(
+        self,
+        db: AsyncSession,
+        session_id: UUID,
+        student_id: UUID,
+        action: str,
+    ) -> PracticeSession:
+        """Complete or abandon a practice session."""
+        session = await self.get_practice_session(db, session_id, student_id)
+        if not session:
+            raise QuestionValidationError("Session not found")
+
+        if session.status != PracticeSessionStatus.IN_PROGRESS:
+            raise QuestionValidationError("Session is not in progress")
+
+        if action == "complete":
+            # Mark remaining skipped as skipped (no penalty)
+            for attempt in session.attempts:
+                if attempt.status == PracticeAttemptStatus.SKIPPED:
+                    attempt.status = PracticeAttemptStatus.SKIPPED
+                    attempt.submitted_at = datetime.now(timezone.utc)
+
+            session.status = PracticeSessionStatus.COMPLETED
+        elif action == "abandon":
+            session.status = PracticeSessionStatus.ABANDONED
+        else:
+            raise QuestionValidationError("Invalid action")
+
+        session.completed_at = datetime.now(timezone.utc)
+
+        # Calculate final score
+        if session.total_questions > 0:
+            session.score = (session.correct_count / session.total_questions) * 100.0
+
+        await db.commit()
+        await db.refresh(session)
+        return session
+
+    async def get_session_result(
+        self,
+        db: AsyncSession,
+        session_id: UUID,
+        student_id: UUID,
+    ) -> Optional[PracticeSession]:
+        """Get full session result with all attempts and answers."""
+        session = await self.get_practice_session(db, session_id, student_id)
+        if not session:
+            return None
+
+        # Load full question details for each attempt
+        for attempt in session.attempts:
+            if attempt.question_id:
+                question = await self.get_question_by_id(db, attempt.question_id, include_relations=True)
+                # We'll build the response with question data in the endpoint
+                pass
+
+        return session
 
 
 def get_question_service() -> QuestionService:

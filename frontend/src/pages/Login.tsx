@@ -8,7 +8,6 @@ import './AuthPage.css';
 interface FormErrors {
   email?: string;
   password?: string;
-  role?: string;
   general?: string;
 }
 
@@ -22,7 +21,6 @@ export function Login() {
   const [formData, setFormData] = useState({
     email: '',
     password: '',
-    role: 'student' as 'student' | 'teacher' | 'admin',
     remember_me: false,
   });
   const [registrationSuccess, setRegistrationSuccess] = useState(false);
@@ -57,10 +55,6 @@ export function Login() {
       newErrors.password = 'Password must be at least 8 characters';
     }
 
-    if (!formData.role) {
-      newErrors.role = 'Please select a role';
-    }
-
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
@@ -91,7 +85,7 @@ export function Login() {
       const user = await login({
         email: formData.email.trim(),
         password: formData.password,
-        role: formData.role,
+        role: 'student', // Supabase doesn't use role in login, role is derived from user data
         remember_me: formData.remember_me,
       });
 
@@ -142,24 +136,6 @@ export function Login() {
           )}
 
           <form className="auth-form" onSubmit={handleSubmit} noValidate>
-            <div className="form-group">
-              <label htmlFor="role">Login As</label>
-              <select
-                id="role"
-                name="role"
-                value={formData.role}
-                onChange={handleChange}
-                className={errors.role ? 'input-error' : ''}
-                required
-                disabled={isLoading || authLoading}
-              >
-                <option value="student">Student</option>
-                <option value="teacher">Teacher</option>
-                <option value="admin">Admin</option>
-              </select>
-              {errors.role && <span className="error-message">{errors.role}</span>}
-            </div>
-
             <div className="form-group">
               <label htmlFor="email">Email</label>
               <input
@@ -216,7 +192,7 @@ export function Login() {
                 />
                 <span>Remember me</span>
               </label>
-              <a href="#" className="forgot-link">Forgot password?</a>
+              <a href="#reset-password" className="forgot-link">Forgot password?</a>
             </div>
 
             <button

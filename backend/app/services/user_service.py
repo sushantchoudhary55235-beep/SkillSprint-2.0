@@ -266,6 +266,63 @@ class UserService:
 
         return user
 
+    async def change_role(
+        self,
+        db: AsyncSession,
+        user_id: UUID,
+        new_role: UserRole,
+        actor: User,
+    ) -> Optional[User]:
+        """Change a user's role with permission and profile safeguards."""
+        user = await self.get_by_id(db, user_id)
+        if not user:
+            return None
+
+        if user.id == actor.id:
+            raise ValueError("Cannot change your own role")
+
+        if user.role == new_role:
+            return user
+
+        if user.role == UserRole.ADMIN:
+            if not actor.is_superuser:
+                raise ValueError("Only a superuser can change an admin role")
+            active_admins = await db.execute(
+                select(func.count()).select_from(User).where(
+                    User.role == UserRole.ADMIN,
+                    User.status == UserStatus.ACTIVE,
+                )
+            )
+            if user.status == UserStatus.ACTIVE and (active_admins.scalar() or 0) <= 1:
+                raise ValueError("Cannot change the last active admin")
+
+        if new_role == UserRole.TEACHER and user.teacher_profile is None:
+            raise ValueError("User has no teacher profile")
+        if new_role == UserRole.STUDENT and user.student_profile is None:
+            raise ValueError("User has no student profile")
+
+        user.role = new_role
+        now = datetime.now(timezone.utc)
+
+        if new_role == UserRole.TEACHER:
+            assert user.teacher_profile is not None
+            user.teacher_profile.approval_status = "approved"
+            user.teacher_profile.approved_by = actor.id
+            user.teacher_profile.approved_at = now
+            user.teacher_profile.rejection_reason = None
+            user.status = UserStatus.ACTIVE
+        elif new_role == UserRole.STUDENT:
+            user.status = UserStatus.ACTIVE
+        elif new_role == UserRole.ADMIN:
+            user.status = UserStatus.ACTIVE
+            user.is_verified = True
+
+        user.updated_at = now
+        await db.commit()
+        await db.refresh(user)
+
+        return user
+
     async def change_password(
         self,
         db: AsyncSession,
