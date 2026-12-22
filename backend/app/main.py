@@ -20,7 +20,7 @@ def _startup_safe() -> None:
     permitted for a disposable development database.
     """
     pass
-from app.api.v1 import auth, users, institutions, profiles, questions, coding, assessments, gamification, analytics, ai, admin, supabase_auth
+from app.api.v1 import auth, users, institutions, profiles, questions, coding, assessments, gamification, analytics, ai, admin, supabase_auth, analytics_student
 
 
 
@@ -70,6 +70,7 @@ def create_application() -> FastAPI:
     application.include_router(assessments.router, prefix=settings.API_PREFIX)
     application.include_router(gamification.router, prefix=settings.API_PREFIX)
     application.include_router(analytics.router, prefix=settings.API_PREFIX)
+    application.include_router(analytics_student.router, prefix=settings.API_PREFIX)
     application.include_router(ai.router, prefix=settings.API_PREFIX)
     application.include_router(admin.router, prefix=settings.API_PREFIX)
     application.include_router(supabase_auth.router, prefix=settings.API_PREFIX)

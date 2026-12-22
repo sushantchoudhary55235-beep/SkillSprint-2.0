@@ -201,3 +201,41 @@ class FeedbackRequest(BaseModel):
 
 class FeedbackResponse(AiResponseSchema):
     """AI-generated feedback response."""
+
+
+# ------------------------------------------------------------------
+# AI quiz question generation
+# ------------------------------------------------------------------
+
+
+class QuizGenerateRequest(BaseModel):
+    topic: Optional[str] = Field(
+        default=None,
+        description="Optional topic or category for quiz focus.",
+    )
+    difficulty: Optional[str] = Field(
+        default=None,
+        description="Optional difficulty filter: easy, medium, hard.",
+    )
+    question_count: int = Field(
+        default=5,
+        ge=1,
+        le=20,
+        description="Number of quiz questions to generate.",
+    )
+    category_strengths: Optional[List[Dict[str, Any]]] = Field(
+        default=None,
+        description="Optional real category performance data for context.",
+    )
+    student_name: Optional[str] = Field(
+        default=None,
+        description="Optional student name for personalization.",
+    )
+
+
+class QuizGenerateResponse(AiResponseSchema):
+    """AI-generated quiz questions response.
+
+    The `content` field contains a JSON string representing an array of
+    quiz question objects when available.
+    """

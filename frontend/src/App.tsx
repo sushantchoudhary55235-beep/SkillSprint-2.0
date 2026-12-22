@@ -21,6 +21,7 @@ const LearningPage = lazy(() => import('./pages/student/LearningPage').then(modu
 const ReportsPage = lazy(() => import('./pages/student/ReportsPage').then(module => ({ default: module.ReportsPage })));
 const TestingPage = lazy(() => import('./pages/student/TestingPage').then(module => ({ default: module.TestingPage })));
 const AIQuizPage = lazy(() => import('./pages/student/AIQuizPage').then(module => ({ default: module.AIQuizPage })));
+const StudentProfile = lazy(() => import('./pages/student/StudentProfile').then(module => ({ default: module.StudentProfile })));
 
 // Placeholder pages for Teacher and Admin dashboards
 const TeacherDashboardPlaceholder = () => (
@@ -136,6 +137,7 @@ function App() {
           <Route path="/dashboard/reports" element={<ReportsPage />} />
           <Route path="/dashboard/testing" element={<TestingPage />} />
           <Route path="/dashboard/ai-quiz" element={<AIQuizPage />} />
+          <Route path="/profile" element={<StudentProfile />} />
         </Route>
 
         {/* Teacher protected routes */}

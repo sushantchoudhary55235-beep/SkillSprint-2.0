@@ -604,8 +604,10 @@ class AssessmentService:
         attempt_id: uuid.UUID,
         question_index: int,
         current_user: User,
-    ) -> Optional[Dict[str, Any]]:
+    ) -> Optional["AssessmentAttemptQuestionResponse"]:
         """Get a specific question for an attempt with access check."""
+        from app.schemas.question import AssessmentAttemptQuestionResponse, QuestionStudentResponse, QuestionOptionStudentResponse, CodingTestCaseStudentResponse
+
         result = await db.execute(
             select(AssessmentAttempt).where(
                 AssessmentAttempt.id == attempt_id,
@@ -613,6 +615,8 @@ class AssessmentService:
             ).options(
                 selectinload(AssessmentAttempt.assessment),
                 selectinload(AssessmentAttempt.assessment).selectinload(Assessment.questions),
+                selectinload(AssessmentAttempt.assessment).selectinload(Assessment.questions).selectinload(AssessmentQuestion.question).selectinload(Question.options),
+                selectinload(AssessmentAttempt.assessment).selectinload(Assessment.questions).selectinload(AssessmentQuestion.question).selectinload(Question.test_cases),
             )
         )
         attempt = result.scalar_one_or_none()
@@ -636,19 +640,53 @@ class AssessmentService:
         if attempt.responses and str(question.id) in attempt.responses:
             prev_response = attempt.responses[str(question.id)]
 
-        return {
-            "question_index": question_index,
-            "question_id": question.id,
-            "question_title": question.title,
-            "question_type": question.question_type.value,
-            "points": link.points,
-            "is_skippable": link.is_skippable,
-            "time_limit_seconds": assessment.time_limit_seconds,
-            "previous_answer": prev_response.get("answer_data") if prev_response else None,
-            "previous_is_correct": prev_response.get("is_correct") if prev_response else None,
-            "previous_points_earned": prev_response.get("points_earned") if prev_response else None,
-            "previous_scoring_details": prev_response.get("scoring_details") if prev_response else None,
-        }
+        # Build student-safe question response (no correct answers exposed)
+        # For MCQ: include options without is_correct flag
+        # For coding: include only sample test cases (no expected output)
+        options = []
+        if question.options:
+            for opt in question.options:
+                options.append(QuestionOptionStudentResponse(
+                    id=opt.id,
+                    text=opt.text,
+                    sort_order=opt.sort_order,
+                ))
+
+        # For coding questions, include sample test cases only (student-safe)
+        test_cases = []
+        if question.test_cases:
+            from app.models.question import TestCaseType
+            for tc in question.test_cases:
+                if tc.test_case_type == TestCaseType.SAMPLE:
+                    test_cases.append(CodingTestCaseStudentResponse(
+                        id=tc.id,
+                        input_data=tc.input_data,
+                        test_case_type=tc.test_case_type,
+                        description=tc.description,
+                    ))
+
+        student_question = QuestionStudentResponse(
+            id=question.id,
+            title=question.title,
+            stem=question.stem,
+            explanation=question.explanation,
+            question_type=question.question_type,
+            difficulty=question.difficulty,
+            category_id=question.category_id,
+            estimated_time_seconds=question.estimated_time_seconds,
+            points=question.points,
+            is_important=question.is_important,
+            options=options,
+            test_cases=test_cases,
+        )
+
+        return AssessmentAttemptQuestionResponse(
+            question_index=question_index,
+            question=student_question,
+            points=link.points,
+            is_skippable=link.is_skippable,
+            time_limit_seconds=assessment.time_limit_seconds,
+        )
 
     async def _update_assessment_stats(
         self, db: AsyncSession, assessment: Assessment

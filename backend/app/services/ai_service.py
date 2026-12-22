@@ -454,6 +454,42 @@ class AiService:
                 AiResponse(available=False, error=str(exc)), exc
             )
 
+    async def generate_quiz_questions(
+        self,
+        *,
+        topic: Optional[str] = None,
+        difficulty: Optional[str] = None,
+        question_count: int = 5,
+        category_strengths: Optional[List[Dict[str, Any]]] = None,
+        student_name: Optional[str] = None,
+    ) -> AiResponse:
+        """Generate AI quiz questions for a student.
+
+        Returns a structured quiz payload as AI content string. The payload
+        is a JSON text that the frontend parses into question objects.
+        """
+
+        provider = self._provider_for()
+        system = _system_quiz()
+        user_prompt = _build_quiz_prompt(
+            topic=topic,
+            difficulty=difficulty,
+            question_count=question_count,
+            category_strengths=category_strengths,
+            student_name=student_name,
+        )
+        try:
+            return await provider.generate_text(
+                model=None,
+                prompt=user_prompt,
+                system_instruction=system,
+                max_output_tokens=4096,
+            )
+        except AiProviderError as exc:
+            return _error_response(
+                AiResponse(available=False, error=str(exc)), exc
+            )
+
 
 # --------------------------------------------------------------------------
 # Prompt builders
@@ -637,6 +673,48 @@ def _build_practice_context_prompt(
     lines.extend(["", "Recent performance by category:", str(recent_performance_by_category)])
     if recommended_focus:
         lines.extend(["", "Recommended focus:", recommended_focus])
+    return "\n".join(lines)
+
+
+def _system_quiz() -> str:
+    return (
+        "You are a quiz-generation tutor for placement exam preparation. "
+        "Generate a set of practice quiz questions based on the requested topic, difficulty, "
+        "and question count. Each question must be self-contained and factual. Do not invent "
+        "student performance data. Return ONLY a valid JSON array of question objects. "
+        "Each question object must have: id (string UUID-like), type (one of 'mcq_single', "
+        "'mcq_multiple', 'short_answer', 'text'), title (short), stem (the question text), "
+        "difficulty (one of 'easy', 'medium', 'hard'), points (number), options (array of "
+        "{id, text} for MCQ types, empty array otherwise), correct_option_ids (array of option "
+        "ids for MCQ, empty otherwise), short_answer_text (string for short answer, empty "
+        "otherwise), explanation (string explaining the correct answer). Use realistic "
+        "placement-exam content. Do not use placeholder text."
+    )
+
+
+def _build_quiz_prompt(
+    *,
+    topic: Optional[str],
+    difficulty: Optional[str],
+    question_count: int,
+    category_strengths: Optional[List[Dict[str, Any]]],
+    student_name: Optional[str],
+) -> str:
+    lines = ["Generate a quiz with the following parameters:"]
+    if topic:
+        lines.append(f"Topic: {topic}")
+    if difficulty:
+        lines.append(f"Difficulty: {difficulty}")
+    lines.append(f"Number of questions: {question_count}")
+    if category_strengths:
+        lines.append("")
+        lines.append("Recent category performance (for context only):")
+        lines.append(str(category_strengths))
+    if student_name:
+        lines.append("")
+        lines.append(f"Student: {student_name}")
+    lines.append("")
+    lines.append("Return ONLY a JSON array. No other text.")
     return "\n".join(lines)
 
 

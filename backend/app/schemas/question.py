@@ -624,6 +624,7 @@ class CodingQuestionDetailResponse(BaseModel):
     question_type: QuestionType
     difficulty: str
     category_id: Optional[UUID] = None
+    category_name: Optional[str] = None
     estimated_time_seconds: int
     points: int
     sample_test_cases: List[dict] = []
@@ -636,6 +637,22 @@ class CodingQuestionDetailResponse(BaseModel):
 class SupportedLanguageInfo(BaseModel):
     """Supported programming language info."""
     id: str
+
+    class Config:
+        from_attributes = True
+
+
+class CodingProblemSummary(BaseModel):
+    """Coding problem summary for dashboard lists."""
+    id: UUID
+    title: str
+    difficulty: str
+    category_id: Optional[UUID] = None
+    category_name: Optional[str] = None
+    estimated_time_seconds: int
+    points: int
+    languages: List[str] = []
+    completed_count: int = 0
 
     class Config:
         from_attributes = True
@@ -812,7 +829,7 @@ class AssessmentAttemptQuestionResponse(BaseModel):
 
 class AssessmentAnswerSubmitRequest(BaseModel):
     question_id: UUID
-    answer_data: dict
+    answer_data: dict | None = None
 
 
 class AssessmentAnswerSubmitResponse(BaseModel):

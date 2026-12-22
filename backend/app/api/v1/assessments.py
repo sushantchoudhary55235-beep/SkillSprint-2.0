@@ -377,3 +377,31 @@ async def list_student_attempts(
         db, student_id, current_user, tp, params
     )
     return assessment_service.build_attempt_history_response(attempts, total, page, page_size)
+
+# ==================== Student attempt history ====================
+
+@router.get("/my/attempts", response_model=AttemptHistoryListResponse)
+async def get_my_attempt_history(
+    assessment_id: Optional[UUID] = Query(None),
+    status: Optional[str] = Query(None),
+    sort_by: str = Query("started_at", pattern="^(created_at|started_at|score)$"),
+    sort_order: str = Query("desc", pattern="^(asc|desc)$"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_student),
+    assessment_service: AssessmentService = Depends(get_assessment_service),
+):
+    """Get current student's own attempt history."""
+    params = AttemptHistoryParams(
+        page=page,
+        page_size=page_size,
+        assessment_id=assessment_id,
+        status=status,
+        sort_by=sort_by,
+        sort_order=sort_order,
+    )
+    attempts, total = await assessment_service.get_student_attempt_history(
+        db, current_user.id, params
+    )
+    return assessment_service.build_attempt_history_response(attempts, total, page, page_size)

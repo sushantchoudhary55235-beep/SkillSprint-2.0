@@ -33,6 +33,8 @@ from app.schemas.ai import (
     LearningPathResponse,
     PracticeContextRequest,
     PracticeContextResponse,
+    QuizGenerateRequest,
+    QuizGenerateResponse,
 )
 
 router = APIRouter(prefix="/ai", tags=["AI Learning"])
@@ -319,6 +321,48 @@ async def ai_feedback(
         )
 
     return FeedbackResponse(
+        available=result.available,
+        content=result.content,
+        error=result.error,
+        provider=result.provider,
+        metadata=result.metadata,
+    )
+
+
+# ------------------------------------------------------------------
+# AI quiz question generation
+# ------------------------------------------------------------------
+
+
+@router.post(
+    "/generate-quiz",
+    response_model=QuizGenerateResponse,
+    summary="Generate AI quiz questions",
+    description="Generate a set of AI-powered quiz questions based on topic, "
+    "difficulty, and question count. Returns structured quiz data or a "
+    "graceful fallback when the AI provider is unavailable.",
+)
+async def ai_generate_quiz(
+    request: QuizGenerateRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+    ai_service: AiService = Depends(_get_ai_service),
+) -> QuizGenerateResponse:
+    try:
+        result = await ai_service.generate_quiz_questions(
+            topic=request.topic,
+            difficulty=request.difficulty,
+            question_count=request.question_count,
+            category_strengths=request.category_strengths,
+            student_name=request.student_name,
+        )
+    except AiProviderUnavailable:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI service is not configured",
+        )
+
+    return QuizGenerateResponse(
         available=result.available,
         content=result.content,
         error=result.error,

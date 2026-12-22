@@ -643,6 +643,7 @@ class CodingPracticeService:
             question_type=question.question_type,
             difficulty=question.difficulty,
             category_id=question.category_id,
+            category_name=question.category.name if question.category else None,
             estimated_time_seconds=question.estimated_time_seconds,
             points=question.points,
             sample_test_cases=sample_test_cases,
@@ -739,6 +740,70 @@ class CodingPracticeService:
             "average_score": float(avg_score),
             "by_language": by_language,
         }
+
+    async def get_coding_problems_list(
+        self,
+        db: AsyncSession,
+        difficulty: Optional[str] = None,
+        category_id: Optional[UUID] = None,
+        skip: int = 0,
+        limit: int = 50,
+    ) -> List[Dict[str, Any]]:
+        """Get list of coding problems for the dashboard."""
+        from app.models.question import Question, QuestionType, QuestionStatus
+        from sqlalchemy import select, func, desc, and_
+
+        # Base query for approved coding questions
+        query = select(Question).where(
+            and_(
+                Question.question_type == QuestionType.CODING,
+                Question.status == QuestionStatus.APPROVED,
+            )
+        ).options(
+            selectinload(Question.category),
+        )
+
+        # Apply difficulty filter
+        if difficulty:
+            query = query.where(Question.difficulty == difficulty)
+
+        # Apply category filter
+        if category_id:
+            query = query.where(Question.category_id == category_id)
+
+        # Get total count
+        count_query = select(func.count()).select_from(query.subquery())
+        total_result = await db.execute(count_query)
+        total = total_result.scalar()
+
+        # Apply ordering and pagination
+        query = query.order_by(desc(Question.created_at))
+        query = query.offset(skip).limit(limit)
+
+        result = await db.execute(query)
+        questions = result.scalars().all()
+
+        # Get supported languages
+        languages = [lang.value for lang in self.get_supported_languages()]
+
+        # Build response list
+        # Note: completed_count requires a separate query per question
+        # For now, return 0 (frontend can show "unsolved" until we track completions)
+        problems = []
+        for q in questions:
+            problems.append({
+                "id": q.id,
+                "title": q.title,
+                "difficulty": q.difficulty,
+                "category_id": q.category_id,
+                "category_name": q.category.name if q.category else None,
+                "estimated_time_seconds": q.estimated_time_seconds,
+                "points": q.points,
+                "languages": languages,
+                "completed_count": 0,
+            })
+
+        return problems
 
     async def get_question_submission_stats(
         self,

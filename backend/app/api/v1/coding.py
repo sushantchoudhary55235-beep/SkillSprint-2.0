@@ -19,6 +19,8 @@ from app.schemas.question import (
     CodeSubmissionListResponse,
     CodeExecutionResult,
     CodingQuestionDetailResponse,
+    CodingProblemSummary,
+    SupportedLanguageInfo,
 )
 from app.services.coding_practice_service import (
     CodingPracticeService,
@@ -47,11 +49,48 @@ async def get_supported_languages(
     service: CodingPracticeService = Depends(get_coding_practice_service),
 ):
     """Get list of supported programming languages."""
-    from app.schemas.question import SupportedLanguageInfo
     return [SupportedLanguageInfo(id=lang.value) for lang in service.get_supported_languages()]
 
 
 # ==================== Question Discovery ====================
+
+@router.get(
+    "/problems",
+    response_model=List[CodingProblemSummary],
+    summary="List coding problems",
+    description="Returns a list of coding problems for the dashboard with optional filtering by difficulty and topic.",
+)
+async def list_coding_problems(
+    difficulty: Optional[str] = Query(None, description="Filter by difficulty (easy/medium/hard)"),
+    topic: Optional[str] = Query(None, description="Filter by topic/category ID"),
+    skip: int = Query(0, ge=0, description="Number of records to skip"),
+    limit: int = Query(50, ge=1, le=100, description="Maximum records to return"),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+    service: CodingPracticeService = Depends(get_coding_practice_service),
+):
+    """List coding problems for dashboard."""
+    from uuid import UUID
+
+    category_id = None
+    if topic:
+        try:
+            category_id = UUID(topic)
+        except ValueError:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid topic/category ID: {topic}"
+            )
+
+    problems = await service.get_coding_problems_list(
+        db=db,
+        difficulty=difficulty,
+        category_id=category_id,
+        skip=skip,
+        limit=limit,
+    )
+    return problems
+
 
 @router.get(
     "/questions/{question_id}",
