@@ -5,6 +5,7 @@ FastAPI dependencies for authentication and authorization.
 """
 
 from fastapi import Depends, Header, HTTPException, status
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from uuid import UUID
 

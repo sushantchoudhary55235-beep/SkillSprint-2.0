@@ -198,7 +198,7 @@ async def execute_submission(
 ):
     """Execute a pending submission against all test cases."""
     try:
-        submission = await service.execute_submission(db, submission_id)
+        submission = await service.execute_submission(db, submission_id, current_user)
         return await service.get_submission_response(db, submission_id, current_user)
     except CodingValidationError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))

@@ -8,6 +8,7 @@ Supports multiple execution backends (local, containerized, external service).
 import asyncio
 import json
 import logging
+import time
 import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -278,6 +279,7 @@ class LocalExecutionProvider(CodeExecutionProvider):
             for i, test_case in enumerate(test_cases):
                 try:
                     # Run the test case
+                    started_at = time.perf_counter()
                     proc = await asyncio.create_subprocess_exec(
                         "python3", temp_file, str(i),
                         stdin=asyncio.subprocess.PIPE,
@@ -306,8 +308,10 @@ class LocalExecutionProvider(CodeExecutionProvider):
                         ))
                         continue
 
-                    execution_time = int((proc._transport.get_extra_info('sockname') or [0])[0])  # approximation
-                    execution_time = min(execution_time, execution_timeout_ms)  # cap
+                    execution_time = min(
+                        int((time.perf_counter() - started_at) * 1000),
+                        execution_timeout_ms,
+                    )
                     total_time += execution_time
 
                     # Parse output (JSON format from runner)

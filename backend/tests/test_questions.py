@@ -320,6 +320,40 @@ class TestCodeSubmission:
             assert data["total_count"] >= 0
             assert "test_results" in data
 
+    async def test_other_student_cannot_execute_submission(
+        self,
+        client: AsyncClient,
+        student_token: str,
+        student_without_institution_token: str,
+        approved_coding_question,
+    ):
+        owner_headers = {"Authorization": f"Bearer {student_token}"}
+        other_headers = {"Authorization": f"Bearer {student_without_institution_token}"}
+        create_resp = await client.post(
+            "/api/v1/coding/submissions",
+            json={
+                "question_id": str(approved_coding_question.id),
+                "language": "python",
+                "source_code": "def solve(s):\n    return s\n",
+            },
+            headers=owner_headers,
+        )
+        assert create_resp.status_code == 201, create_resp.text
+        submission_id = create_resp.json()["id"]
+
+        exec_resp = await client.post(
+            f"/api/v1/coding/submissions/{submission_id}/execute",
+            headers=other_headers,
+        )
+        assert exec_resp.status_code == 403, exec_resp.text
+
+        get_resp = await client.get(
+            f"/api/v1/coding/submissions/{submission_id}",
+            headers=owner_headers,
+        )
+        assert get_resp.status_code == 200, get_resp.text
+        assert get_resp.json()["status"] == "pending"
+
     async def test_get_submission_after_execution(
         self, client: AsyncClient, student_token: str, approved_coding_question
     ):

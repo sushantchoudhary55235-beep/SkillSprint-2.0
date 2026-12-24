@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from uuid import UUID
 
-from sqlalchemy import select, func, and_, or_, desc, asc
+from sqlalchemy import select, update, func, and_, or_, desc, asc
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload, joinedload
 
@@ -32,6 +32,7 @@ from app.models.question import (
 )
 from app.models.user import User, UserRole
 from app.models.teacher_profile import TeacherProfile
+from app.core.config import settings
 from app.schemas.question import (
     CodeSubmissionCreate,
     CodeSubmissionTestResult,
@@ -42,6 +43,7 @@ from app.schemas.question import (
 )
 from app.services.code_execution import (
     CodeExecutionProvider,
+    LocalExecutionProvider,
     TestCaseInput,
     ExecutionResult,
     ExecutionStatus,
@@ -329,13 +331,16 @@ class CodingPracticeService:
         self,
         db: AsyncSession,
         submission_id: UUID,
+        current_user: User,
     ) -> CodeSubmission:
         """
         Execute a pending submission against all test cases.
 
         This runs the code and updates the submission with results.
         """
-        # Get submission
+        # Resolve and authorize before claiming the submission. Students may
+        # execute only their own submissions; teacher/admin access follows the
+        # existing submission retrieval policy.
         submission = await db.execute(
             select(CodeSubmission).where(CodeSubmission.id == submission_id)
         )
@@ -344,24 +349,53 @@ class CodingPracticeService:
         if not submission:
             raise CodingValidationError("Submission not found")
 
+        if current_user.role == UserRole.STUDENT:
+            if submission.student_id != current_user.id:
+                raise CodingPermissionError("Cannot execute another student's submission")
+        elif current_user.role != UserRole.ADMIN:
+            raise CodingPermissionError("Role is not allowed to execute submissions")
+
         if submission.status != CodeSubmissionStatus.PENDING:
             raise CodingValidationError(f"Submission is not in PENDING status (current: {submission.status})")
 
-        # Get question with all test cases
+        # Validate before claiming the row, so invalid questions cannot leave
+        # a submission stuck in RUNNING.
         question = await self._get_coding_question_for_evaluation(db, submission.question_id)
         if not question:
             raise CodingValidationError("Question not found")
-
-        # Build test cases
         test_cases = self._build_test_case_inputs(question)
-
-        # Map language
         exec_language = self.validate_language(SupportedLanguage(submission.language))
 
-        # Update status to RUNNING
-        submission.status = CodeSubmissionStatus.RUNNING
-        submission.started_at = datetime.now(timezone.utc)
+        # Local execution is a development/test convenience only. Fail closed
+        # in production rather than running untrusted code in the API process.
+        if settings.APP_ENV.strip().lower() in {"prod", "production"} and isinstance(
+            self.execution_provider, LocalExecutionProvider
+        ):
+            raise CodingPracticeError(
+                "Local code execution is disabled in production; configure an isolated runner"
+            )
+
+        # Atomically claim the row so concurrent requests cannot both run the
+        # same untrusted source code. The status predicate is the concurrency
+        # guard, while the preceding ownership check governs authorization.
+        claim = await db.execute(
+            update(CodeSubmission)
+            .where(
+                CodeSubmission.id == submission_id,
+                CodeSubmission.status == CodeSubmissionStatus.PENDING,
+            )
+            .values(
+                status=CodeSubmissionStatus.RUNNING,
+                started_at=datetime.now(timezone.utc),
+            )
+        )
+        if claim.rowcount != 1:
+            await db.rollback()
+            raise CodingValidationError("Submission is already being executed")
         await db.commit()
+        submission = await db.get(CodeSubmission, submission_id)
+        if submission is None:
+            raise CodingValidationError("Submission not found")
 
         try:
             # Execute code
