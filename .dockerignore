@@ -1,0 +1,17 @@
+**/.git
+**/.venv
+**/venv
+**/node_modules
+**/dist
+**/build
+**/__pycache__
+**/.pytest_cache
+**/.coverage
+**/.env
+**/.env.*
+!**/.env.example
+deployment/config/production.env
+*.pem
+*.key
+*.crt
+*.cert

@@ -33,11 +33,14 @@ from app.schemas.gamification import (
     StreakInfoResponse,
     AchievementCollectionResponse,
     AchievementResponse,
+    BadgeResponse,
     StudentAchievementResponse,
     RewardHistoryListResponse,
+    RewardHistoryResponse,
     RewardHistoryParams,
+    LearningRoadmapResponse,
+    LeaderboardResponse,
 )
-from app.schemas.gamification import RewardHistoryParams
 
 router = APIRouter(prefix="/gamification", tags=["Gamification"])
 
@@ -160,8 +163,8 @@ async def _build_category_progress(
 @router.get("/progress/summary", response_model=StudentProgressSummary)
 async def get_student_progress_summary(
     assessment_type: Optional[str] = Query(None),
-    from_date: Optional[UUID] = Query(None),
-    to_date: Optional[UUID] = Query(None),
+    from_date: Optional[datetime] = Query(None),
+    to_date: Optional[datetime] = Query(None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_student),
     gamification_service: GamificationService = Depends(get_gamification_service),
@@ -184,8 +187,8 @@ async def get_student_progress_summary(
 @router.get("/progress/categories", response_model=CategoryProgressList)
 async def get_student_category_progress(
     assessment_type: Optional[str] = Query(None),
-    from_date: Optional[UUID] = Query(None),
-    to_date: Optional[UUID] = Query(None),
+    from_date: Optional[datetime] = Query(None),
+    to_date: Optional[datetime] = Query(None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_student),
 ) -> CategoryProgressList:
@@ -197,6 +200,104 @@ async def get_student_category_progress(
         from_date=from_date,
         to_date=to_date,
     )
+
+
+@router.get("/roadmap", response_model=LearningRoadmapResponse)
+async def get_personalized_learning_roadmap(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_student),
+    gamification_service: GamificationService = Depends(get_gamification_service),
+) -> LearningRoadmapResponse:
+    """Prioritize active topics using the student's recorded assessment results."""
+    from sqlalchemy import func
+    from app.models.question import AssessmentAttempt, QuestionCategory
+
+    progress = await _build_category_progress(
+        db,
+        current_user.id,
+        assessment_type=None,
+        from_date=None,
+        to_date=None,
+    )
+    progress_by_id = {item.category_id: item for item in progress.items if item.category_id}
+    categories_result = await db.execute(
+        select(QuestionCategory)
+        .where(QuestionCategory.is_active.is_(True))
+        .order_by(QuestionCategory.sort_order, QuestionCategory.name)
+    )
+    categories = list(categories_result.scalars().all())
+    attempt_count_result = await db.execute(
+        select(func.count(AssessmentAttempt.id)).where(
+            AssessmentAttempt.student_id == current_user.id
+        )
+    )
+    attempt_count = attempt_count_result.scalar() or 0
+
+    priority_order = {"high": 0, "medium": 1, "maintain": 2}
+    items = []
+    for category in categories:
+        stats = progress_by_id.get(category.id)
+        accuracy = stats.accuracy if stats else None
+        questions_attempted = stats.questions_attempted if stats else 0
+        questions_answered = stats.questions_answered if stats else 0
+        questions_correct = stats.questions_correct if stats else 0
+        if accuracy is None:
+            priority = "medium"
+            recommendation = "Start with a short practice set to establish your baseline."
+        elif accuracy < 60:
+            priority = "high"
+            recommendation = "Review the fundamentals, then retry focused questions."
+        elif accuracy < 80:
+            priority = "medium"
+            recommendation = "Build consistency with a targeted practice set."
+        else:
+            priority = "maintain"
+            recommendation = "Keep this strength fresh with a mixed review set."
+        items.append({
+            "category_id": category.id,
+            "category_name": category.name,
+            "category_path": category.path,
+            "questions_attempted": questions_attempted,
+            "questions_answered": questions_answered,
+            "questions_correct": questions_correct,
+            "accuracy": accuracy,
+            "priority": priority,
+            "recommendation": recommendation,
+            "suggested_questions": 15 if priority == "high" else 10,
+            "estimated_minutes": 30 if priority == "high" else 20,
+        })
+    items.sort(key=lambda item: (
+        priority_order[item["priority"]],
+        item["accuracy"] if item["accuracy"] is not None else -1,
+        item["category_name"].casefold(),
+    ))
+    return LearningRoadmapResponse(
+        items=items,
+        total=len(items),
+        based_on_attempts=attempt_count,
+    )
+
+
+@router.get("/leaderboard", response_model=LeaderboardResponse)
+async def get_student_leaderboard(
+    scope: str = Query("global", pattern="^(global|institution)$"),
+    period: str = Query("all", pattern="^(all|weekly|monthly)$"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_student),
+    gamification_service: GamificationService = Depends(get_gamification_service),
+) -> LeaderboardResponse:
+    """Rank active students by XP; only names, levels, and XP are disclosed."""
+    data = await gamification_service.get_leaderboard(
+        db,
+        current_user.id,
+        scope=scope,
+        period=period,
+        page=page,
+        page_size=page_size,
+    )
+    return LeaderboardResponse(**data)
 
 
 # ==================== XP / level ====================

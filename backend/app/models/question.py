@@ -942,6 +942,7 @@ class PracticeAttempt(Base):
         "Question",
         foreign_keys=[question_id]
     )
+
     answers: Mapped[List["PracticeAnswer"]] = relationship(
         "PracticeAnswer",
         back_populates="attempt",
@@ -1130,6 +1131,22 @@ class AssessmentQuestion(Base):
         "Question",
         foreign_keys=[question_id]
     )
+
+    @property
+    def question_title(self) -> Optional[str]:
+        return self.question.title if self.question is not None else None
+
+    @property
+    def question_type(self) -> Optional[QuestionType]:
+        return self.question.question_type if self.question is not None else None
+
+    @property
+    def difficulty(self) -> Optional[str]:
+        return self.question.difficulty if self.question is not None else None
+
+    @property
+    def estimated_time_seconds(self) -> Optional[int]:
+        return self.question.estimated_time_seconds if self.question is not None else None
 
     def __repr__(self) -> str:
         return f"<AssessmentQuestion(id={self.id}, assessment_id={self.assessment_id}, question_id={self.question_id}, order={self.order_index})>"

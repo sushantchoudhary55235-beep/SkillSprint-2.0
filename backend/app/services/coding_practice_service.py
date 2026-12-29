@@ -43,7 +43,6 @@ from app.schemas.question import (
 )
 from app.services.code_execution import (
     CodeExecutionProvider,
-    LocalExecutionProvider,
     TestCaseInput,
     ExecutionResult,
     ExecutionStatus,
@@ -66,6 +65,11 @@ class CodingPermissionError(CodingPracticeError):
 
 class CodingValidationError(CodingPracticeError):
     """Raised when coding practice data validation fails."""
+    pass
+
+
+class CodingExecutionUnavailable(CodingPracticeError):
+    """Raised when no approved isolated execution environment is available."""
     pass
 
 
@@ -117,6 +121,19 @@ class CodingPracticeService:
         if language not in self.SUPPORTED_LANGUAGES:
             raise CodingValidationError(f"Language {language.value} is not supported")
         return self.SUPPORTED_LANGUAGES[language]
+
+    def _require_execution_available(self) -> None:
+        """Allow host execution only in explicitly non-production environments.
+
+        This repository does not implement or validate a production sandbox.
+        In particular, container and remote providers are not treated as safe
+        merely because they have timeouts or are named as sandbox providers.
+        """
+        environment = settings.APP_ENV.strip().lower()
+        if environment not in {"development", "dev", "test", "testing"}:
+            raise CodingExecutionUnavailable(
+                "Code execution is unavailable: no verified isolated sandbox is configured"
+            )
 
     # ==================== Question Access ====================
 
@@ -349,9 +366,24 @@ class CodingPracticeService:
         if not submission:
             raise CodingValidationError("Submission not found")
 
+        question = await self._get_coding_question_for_evaluation(db, submission.question_id)
+        if not question:
+            raise CodingValidationError("Question not found")
+
         if current_user.role == UserRole.STUDENT:
             if submission.student_id != current_user.id:
                 raise CodingPermissionError("Cannot execute another student's submission")
+        elif current_user.role == UserRole.TEACHER:
+            profile_result = await db.execute(
+                select(TeacherProfile).where(TeacherProfile.user_id == current_user.id)
+            )
+            teacher_profile = profile_result.scalar_one_or_none()
+            if (
+                teacher_profile is None
+                or question.owner_type != "teacher"
+                or question.owner_id != teacher_profile.id
+            ):
+                raise CodingPermissionError("Teacher may execute submissions only for owned questions")
         elif current_user.role != UserRole.ADMIN:
             raise CodingPermissionError("Role is not allowed to execute submissions")
 
@@ -360,20 +392,13 @@ class CodingPracticeService:
 
         # Validate before claiming the row, so invalid questions cannot leave
         # a submission stuck in RUNNING.
-        question = await self._get_coding_question_for_evaluation(db, submission.question_id)
-        if not question:
-            raise CodingValidationError("Question not found")
         test_cases = self._build_test_case_inputs(question)
         exec_language = self.validate_language(SupportedLanguage(submission.language))
 
-        # Local execution is a development/test convenience only. Fail closed
-        # in production rather than running untrusted code in the API process.
-        if settings.APP_ENV.strip().lower() in {"prod", "production"} and isinstance(
-            self.execution_provider, LocalExecutionProvider
-        ):
-            raise CodingPracticeError(
-                "Local code execution is disabled in production; configure an isolated runner"
-            )
+        # No provider in this repository has a verified production isolation
+        # contract. Timeouts alone are not a sandbox, so deny execution unless
+        # this is an explicit local development/test environment.
+        self._require_execution_available()
 
         # Atomically claim the row so concurrent requests cannot both run the
         # same untrusted source code. The status predicate is the concurrency
@@ -406,18 +431,34 @@ class CodingPracticeService:
                 submission_id=str(submission.id),
             )
 
-            # Update submission with results
-            submission.status = self._map_execution_status(execution_result.status)
-            submission.test_results = self._serialize_test_results(execution_result.test_results)
-            submission.passed_count = execution_result.passed_count
-            submission.total_count = execution_result.total_count
-            submission.score = execution_result.score
-            submission.points_earned = execution_result.score * question.points
-            submission.execution_time_ms = execution_result.total_execution_time_ms
-            submission.max_memory_mb = execution_result.max_memory_mb
-            submission.error_message = execution_result.error_message
-            submission.error_trace = execution_result.error_trace
-            submission.completed_at = datetime.now(timezone.utc)
+            # Finalize only the row still owned by this RUNNING claim. Updating
+            # the submission and its attempt in one transaction makes retries
+            # and stale workers unable to apply results twice.
+            final_status = self._map_execution_status(execution_result.status)
+            points_earned = execution_result.score * question.points
+            completed_at = datetime.now(timezone.utc)
+            finalized = await db.execute(
+                update(CodeSubmission)
+                .where(
+                    CodeSubmission.id == submission.id,
+                    CodeSubmission.status == CodeSubmissionStatus.RUNNING,
+                )
+                .values(
+                    status=final_status,
+                    test_results=self._serialize_test_results(execution_result.test_results),
+                    passed_count=execution_result.passed_count,
+                    total_count=execution_result.total_count,
+                    score=execution_result.score,
+                    points_earned=points_earned,
+                    execution_time_ms=execution_result.total_execution_time_ms,
+                    max_memory_mb=execution_result.max_memory_mb,
+                    error_message=execution_result.error_message,
+                    error_trace=execution_result.error_trace,
+                    completed_at=completed_at,
+                )
+            )
+            if finalized.rowcount != 1:
+                raise CodingValidationError("Submission execution was already finalized")
 
             # If linked to practice attempt, update attempt
             if submission.attempt_id:
@@ -426,19 +467,42 @@ class CodingPracticeService:
                 )
                 attempt = attempt.scalar_one_or_none()
                 if attempt:
-                    if submission.status == CodeSubmissionStatus.COMPLETED:
+                    if final_status == CodeSubmissionStatus.COMPLETED:
                         if execution_result.is_successful:
                             attempt.status = PracticeAttemptStatus.CORRECT
                         elif execution_result.score > 0:
                             attempt.status = PracticeAttemptStatus.PARTIAL
                         else:
                             attempt.status = PracticeAttemptStatus.INCORRECT
-                        attempt.points_earned = submission.points_earned
+                        attempt.points_earned = points_earned
                     else:
                         attempt.status = PracticeAttemptStatus.INCORRECT
                         attempt.points_earned = 0.0
-                    attempt.time_spent_seconds = submission.execution_time_ms // 1000
-                    attempt.submitted_at = datetime.now(timezone.utc)
+                    attempt.time_spent_seconds = execution_result.total_execution_time_ms // 1000
+                    attempt.submitted_at = completed_at
+
+            try:
+                from app.services.gamification_service import get_gamification_service
+
+                gs = get_gamification_service()
+                if final_status == CodeSubmissionStatus.COMPLETED:
+                    ratio = execution_result.score or 0.0
+                    xp = max(1, int(round(ratio * 10)))
+                    await gs.award_activity_xp(
+                        db,
+                        submission.student_id,
+                        xp,
+                        event_type="code_submission",
+                        event_key=f"code_submission:{submission.id}",
+                        description=f"Coding submission scored {int(ratio * 100)}%",
+                        source_type="coding",
+                        source_id=submission.id,
+                        commit=False,
+                    )
+                await gs.record_activity(db, submission.student_id, commit=False)
+                await gs.evaluate_achievements(db, submission.student_id, commit=False)
+            except Exception:
+                logger.exception("Gamification integration failed for submission %s", submission.id)
 
             await db.commit()
             await db.refresh(submission)
@@ -448,9 +512,29 @@ class CodingPracticeService:
 
         except Exception as e:
             logger.error(f"Execution failed for submission {submission.id}: {e}")
-            submission.status = CodeSubmissionStatus.RUNTIME_ERROR
-            submission.error_message = str(e)
-            submission.completed_at = datetime.now(timezone.utc)
+            await db.rollback()
+            failed_at = datetime.now(timezone.utc)
+            failure_recorded = await db.execute(
+                update(CodeSubmission)
+                .where(
+                    CodeSubmission.id == submission.id,
+                    CodeSubmission.status == CodeSubmissionStatus.RUNNING,
+                )
+                .values(
+                    status=CodeSubmissionStatus.RUNTIME_ERROR,
+                    error_message=str(e),
+                    completed_at=failed_at,
+                )
+            )
+            if failure_recorded.rowcount == 1 and submission.attempt_id:
+                attempt = await db.execute(
+                    select(PracticeAttempt).where(PracticeAttempt.id == submission.attempt_id)
+                )
+                attempt = attempt.scalar_one_or_none()
+                if attempt:
+                    attempt.status = PracticeAttemptStatus.INCORRECT
+                    attempt.points_earned = 0.0
+                    attempt.submitted_at = failed_at
             await db.commit()
             raise
 
@@ -521,14 +605,29 @@ class CodingPracticeService:
         if not submission:
             return None
 
-        # Access control: student can only see own submissions
-        # Teachers/admins can see all (for grading)
+        # Access control: students can see own submissions; teachers can see
+        # submissions only for questions owned by their profile; admins can
+        # access all submissions.
         if current_user.role == UserRole.STUDENT:
             if submission.student_id != current_user.id:
                 return None
-        elif current_user.role in (UserRole.TEACHER, UserRole.ADMIN):
-            # Teachers can see submissions for their questions
-            # Admins can see all
+        elif current_user.role == UserRole.TEACHER:
+            question_result = await db.execute(
+                select(Question).where(Question.id == submission.question_id)
+            )
+            question = question_result.scalar_one_or_none()
+            profile_result = await db.execute(
+                select(TeacherProfile).where(TeacherProfile.user_id == current_user.id)
+            )
+            teacher_profile = profile_result.scalar_one_or_none()
+            if (
+                question is None
+                or teacher_profile is None
+                or question.owner_type != "teacher"
+                or question.owner_id != teacher_profile.id
+            ):
+                return None
+        elif current_user.role == UserRole.ADMIN:
             pass
         else:
             return None

@@ -28,6 +28,7 @@ from app.services.coding_practice_service import (
     CodingPracticeError,
     CodingPermissionError,
     CodingValidationError,
+    CodingExecutionUnavailable,
 )
 from app.services.code_execution import SupportedLanguage
 from app.schemas.question import SupportedLanguageInfo
@@ -188,6 +189,7 @@ async def create_submission(
         403: {"description": "Permission denied"},
         404: {"description": "Submission not found"},
         500: {"description": "Execution failed"},
+        503: {"description": "No approved isolated code execution provider is available"},
     },
 )
 async def execute_submission(
@@ -204,6 +206,8 @@ async def execute_submission(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except CodingPermissionError as e:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except CodingExecutionUnavailable as e:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e))
     except CodingPracticeError as e:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
 

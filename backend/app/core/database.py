@@ -112,11 +112,10 @@ async def init_db() -> None:
     if not settings.AUTO_CREATE_SCHEMA:
         return
 
-    # Additional safety gate: refuse schema creation against any PostgreSQL
-    # connection string. SQLite is the only supported target for this
-    # convenience path, and it is used only in tests and disposable
-    # local development databases.
-    if settings.DATABASE_URL.startswith("postgresql"):
+    # Additional safety gate: refuse schema creation outside SQLite. The
+    # helper is intended only for disposable local/test databases, never for
+    # production engines or managed database services.
+    if not settings.DATABASE_URL.lower().startswith(("sqlite+", "sqlite://")):
         return
 
     async with database.engine.begin() as conn:

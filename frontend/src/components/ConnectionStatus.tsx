@@ -1,25 +1,34 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../services/api';
 import './ConnectionStatus.css';
 
 export function ConnectionStatus() {
   const [status, setStatus] = useState<'checking' | 'connected' | 'disconnected'>('checking');
   const [lastChecked, setLastChecked] = useState<Date | null>(null);
+  const activeControllerRef = useRef<AbortController | null>(null);
 
   const checkConnection = async () => {
+    activeControllerRef.current?.abort();
+    const controller = new AbortController();
+    activeControllerRef.current = controller;
     try {
-      await api.healthCheck();
+      await api.healthCheck(controller.signal);
+      if (controller.signal.aborted) return;
       setStatus('connected');
     } catch {
+      if (controller.signal.aborted) return;
       setStatus('disconnected');
     }
-    setLastChecked(new Date());
+    if (!controller.signal.aborted) setLastChecked(new Date());
   };
 
   useEffect(() => {
     checkConnection();
     const interval = setInterval(checkConnection, 30000);
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      activeControllerRef.current?.abort();
+    };
   }, []);
 
   const statusConfig = {

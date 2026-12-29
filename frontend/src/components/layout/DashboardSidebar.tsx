@@ -1,5 +1,6 @@
 import { NavLink, useLocation } from 'react-router-dom';
 import { useState } from 'react';
+import { useAuth } from '../../context/AuthContext';
 import './DashboardSidebar.css';
 
 interface NavItem {
@@ -51,6 +52,29 @@ const NAV_GROUPS: NavGroup[] = [
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/>
             <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>
+          </svg>
+        ),
+      },
+      {
+        path: '/dashboard/roadmap',
+        label: 'My Roadmap',
+        icon: (
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="m9 9 2 2 4-4"/>
+          </svg>
+        ),
+      },
+    ],
+  },
+  {
+    groupLabel: 'GAMIFICATION',
+    items: [
+      {
+        path: '/dashboard/compete',
+        label: 'Leaderboard & Rewards',
+        icon: (
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0z"/><path d="M7 6H4v2a4 4 0 0 0 4 4M17 6h3v2a4 4 0 0 1-4 4"/>
           </svg>
         ),
       },
@@ -123,6 +147,30 @@ const NAV_GROUPS: NavGroup[] = [
   },
 ];
 
+const TEACHER_NAV_GROUPS: NavGroup[] = [
+  {
+    groupLabel: 'TEACHING',
+    items: [
+      { path: '/teacher/dashboard', label: 'Dashboard', icon: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg> },
+      { path: '/teacher/questions', label: 'Question bank', icon: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z"/><path d="M4 5.5v16M8 7h8M8 11h8"/></svg> },
+      { path: '/teacher/assessments', label: 'Assessments', icon: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M8 4h11v17H5V7z"/><path d="M8 3v4M8 12h7M8 16h7"/></svg> },
+      { path: '/teacher/analytics', label: 'Student analytics', icon: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M3 3v18h18"/><path d="m7 14 4-4 3 3 6-7"/></svg> },
+    ],
+  },
+];
+
+const ADMIN_NAV_GROUPS: NavGroup[] = [
+  {
+    groupLabel: 'PLATFORM',
+    items: [
+      { path: '/admin/dashboard', label: 'Dashboard', icon: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg> },
+      { path: '/admin/users', label: 'Users', icon: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="10" cy="7" r="4"/><path d="M20 8v6M23 11h-6"/></svg> },
+      { path: '/admin/institutions', label: 'Institutions', icon: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M3 21h18M5 21V7l7-4 7 4v14M9 21v-6h6v6M9 9h.01M15 9h.01M9 12h.01M15 12h.01"/></svg> },
+      { path: '/admin/questions', label: 'Question moderation', icon: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg> },
+    ],
+  },
+];
+
 const CHEVRON_DOWN = (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <polyline points="6 9 12 15 18 9"/>
@@ -131,8 +179,10 @@ const CHEVRON_DOWN = (
 
 export function DashboardSidebar() {
   const location = useLocation();
+  const { user } = useAuth();
+  const navGroups = user?.role === 'teacher' ? TEACHER_NAV_GROUPS : user?.role === 'admin' ? ADMIN_NAV_GROUPS : NAV_GROUPS;
   const [expandedGroups, setExpandedGroups] = useState<string[]>(
-    NAV_GROUPS.map((g) => g.groupLabel)
+    navGroups.map((g) => g.groupLabel)
   );
 
   const toggleGroup = (groupLabel: string) => {
@@ -154,10 +204,10 @@ export function DashboardSidebar() {
 
 
   return (
-    <aside className="dashboard-sidebar" role="navigation" aria-label="Student dashboard navigation">
+    <aside className="dashboard-sidebar" role="navigation" aria-label={`${user?.role || 'Student'} dashboard navigation`}>
       <nav className="sidebar-nav">
         <ul className="nav-list" role="list">
-          {NAV_GROUPS.map((group) => (
+          {navGroups.map((group) => (
             <li key={group.groupLabel} className="nav-group">
               <button
                 className="nav-group-header"

@@ -1,4 +1,4 @@
-import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabase';
 
 export interface SupabaseSession {
   access_token: string;
@@ -22,7 +22,7 @@ export interface SupabaseUser {
 class SupabaseAuthService {
   async getSession(): Promise<SupabaseSession | null> {
     if (!isSupabaseConfigured) return null;
-    const { data, error } = await supabase.auth.getSession();
+    const { data, error } = await getSupabaseClient().auth.getSession();
     if (error) return null;
     return data.session as unknown as SupabaseSession | null;
   }
@@ -34,7 +34,7 @@ class SupabaseAuthService {
 
   async getCurrentUser(): Promise<SupabaseUser | null> {
     if (!isSupabaseConfigured) return null;
-    const { data, error } = await supabase.auth.getUser();
+    const { data, error } = await getSupabaseClient().auth.getUser();
     if (error || !data.user) return null;
     return {
       id: data.user.id,
@@ -48,7 +48,7 @@ class SupabaseAuthService {
     if (!isSupabaseConfigured) {
       throw new Error('Supabase is not configured');
     }
-    const { data, error } = await supabase.auth.signInWithPassword({
+    const { data, error } = await getSupabaseClient().auth.signInWithPassword({
       email,
       password,
     });
@@ -65,20 +65,13 @@ class SupabaseAuthService {
     if (!isSupabaseConfigured) {
       throw new Error('Supabase is not configured');
     }
-    const { data, error } = await supabase.auth.signUp({
+    const { data, error } = await getSupabaseClient().auth.signUp({
       email,
       password,
       options: options ? { emailRedirectTo: options.redirectTo } : undefined,
     });
-    return {
-      user: (data.user as unknown as SupabaseUser),
-      session: (data.session as unknown as SupabaseSession) || null,
-    };
-    return {
-      user: (data.user as unknown as SupabaseUser),
-      session: (data.session as unknown as SupabaseSession) || null,
-    };
     if (error) throw error;
+    if (!data.user) throw new Error('Supabase did not return a registered user');
     return {
       user: data.user as unknown as SupabaseUser,
       session: (data.session as unknown as SupabaseSession) || null,
@@ -87,7 +80,7 @@ class SupabaseAuthService {
 
   async logout(): Promise<void> {
     if (!isSupabaseConfigured) return;
-    const { error } = await supabase.auth.signOut();
+    const { error } = await getSupabaseClient().auth.signOut();
     if (error) throw error;
   }
 
@@ -95,7 +88,7 @@ class SupabaseAuthService {
     if (!isSupabaseConfigured) {
       throw new Error('Supabase is not configured');
     }
-    const { error } = await supabase.auth.resetPasswordForEmail(email, {
+    const { error } = await getSupabaseClient().auth.resetPasswordForEmail(email, {
       redirectTo: import.meta.env.VITE_SUPABASE_URL || undefined,
     });
     if (error) throw error;
@@ -103,7 +96,7 @@ class SupabaseAuthService {
 
   async verifyEmail(token: string, email: string): Promise<boolean> {
     if (!isSupabaseConfigured) return false;
-    const { error } = await supabase.auth.verifyOtp({
+    const { error } = await getSupabaseClient().auth.verifyOtp({
       token,
       type: 'email',
       email: email,
@@ -115,7 +108,7 @@ class SupabaseAuthService {
     callback: (event: string, session: SupabaseSession | null) => void
   ) {
     if (!isSupabaseConfigured) return { unsubscribe: () => {} };
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+    const { data: { subscription } } = getSupabaseClient().auth.onAuthStateChange((event, session) => {
       callback(event, session as unknown as SupabaseSession | null);
     });
     return { unsubscribe: subscription.unsubscribe };

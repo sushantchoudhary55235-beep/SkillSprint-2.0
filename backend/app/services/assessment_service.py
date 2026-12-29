@@ -7,21 +7,25 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple, TYPE_CHECKING
 
-from sqlalchemy import select, func, update
+from sqlalchemy import select, func, update, and_, or_, false
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.models.question import (
     Assessment,
     AssessmentAttempt,
     AssessmentQuestion,
     AssessmentStatus,
+    AssessmentType,
     AssessmentAttemptStatus,
     Question,
+    QuestionStatus,
     QuestionType,
     QuestionVisibility,
 )
 from app.models.teacher_profile import TeacherProfile
+from app.models.student_profile import StudentProfile
 from app.models.user import User, UserRole
 from app.schemas.question import (
     AssessmentCreate,
@@ -90,6 +94,69 @@ class AssessmentService:
         else:
             raise AssessmentPermissionError("User cannot create assessments")
 
+    async def _validate_question_assignments(
+        self,
+        db: AsyncSession,
+        question_ids: List[uuid.UUID],
+        current_user: User,
+        teacher_profile: Optional[TeacherProfile],
+    ) -> List[Question]:
+        """Validate approved questions are readable by the caller, preserving request order."""
+        if len(set(question_ids)) != len(question_ids):
+            raise AssessmentValidationError("Duplicate question IDs are not allowed")
+        if not question_ids:
+            return []
+
+        result = await db.execute(
+            select(Question).where(Question.id.in_(question_ids))
+        )
+        questions_by_id = {question.id: question for question in result.scalars().all()}
+        if len(questions_by_id) != len(question_ids):
+            raise AssessmentValidationError(
+                "One or more questions are unavailable for this assessment"
+            )
+
+        # Reuse the existing question-bank RBAC/visibility policy rather than
+        # duplicating institution and private-question authorization here.
+        from app.services.question_service import get_question_service
+
+        question_service = get_question_service()
+        ordered_questions = [questions_by_id[question_id] for question_id in question_ids]
+        for question in ordered_questions:
+            if question.status != QuestionStatus.APPROVED or not await question_service._can_read_question(
+                question, current_user, teacher_profile, db
+            ):
+                raise AssessmentValidationError(
+                    "One or more questions are unavailable for this assessment"
+                )
+        return ordered_questions
+
+    async def _replace_question_assignments(
+        self,
+        db: AsyncSession,
+        assessment: Assessment,
+        questions: List[Question],
+    ) -> None:
+        existing_result = await db.execute(
+            select(AssessmentQuestion).where(
+                AssessmentQuestion.assessment_id == assessment.id
+            )
+        )
+        for link in existing_result.scalars().all():
+            await db.delete(link)
+        await db.flush()
+
+        for order_index, question in enumerate(questions):
+            db.add(
+                AssessmentQuestion(
+                    assessment_id=assessment.id,
+                    question_id=question.id,
+                    order_index=order_index,
+                    points=1,
+                )
+            )
+        assessment.max_score = sum(question.points for question in questions)
+
     # ==================== Assessment CRUD ====================
 
     async def create_assessment(
@@ -105,18 +172,9 @@ class AssessmentService:
 
         owner_type, owner_id = await self._get_owner_info(db, current_user, teacher_profile)
 
-        if data.question_ids:
-            result = await db.execute(
-                select(Question).where(
-                    Question.id.in_(data.question_ids),
-                    Question.status == "approved",
-                )
-            )
-            questions = result.scalars().all()
-            if len(questions) != len(data.question_ids):
-                raise AssessmentValidationError(
-                    "Some question IDs are invalid or not approved"
-                )
+        questions = await self._validate_question_assignments(
+            db, data.question_ids, current_user, teacher_profile
+        )
 
         assessment = Assessment(
             title=data.title,
@@ -136,27 +194,95 @@ class AssessmentService:
         db.add(assessment)
         await db.flush()
 
-        if data.question_ids:
-            for order_index, question_id in enumerate(data.question_ids):
-                link = AssessmentQuestion(
+        if questions:
+            for order_index, question in enumerate(questions):
+                db.add(AssessmentQuestion(
                     assessment_id=assessment.id,
-                    question_id=question_id,
+                    question_id=question.id,
                     order_index=order_index,
                     points=1,
-                )
-                db.add(link)
-
-            result = await db.execute(
-                select(func.sum(Question.points)).where(
-                    Question.id.in_(data.question_ids)
-                )
-            )
-            max_score = result.scalar() or 0
-            assessment.max_score = max_score
+                ))
+            assessment.max_score = sum(question.points for question in questions)
 
         await db.flush()
         await db.refresh(assessment)
         return assessment
+
+    def _assessment_access_condition(
+        self,
+        current_user: User,
+        teacher_profile: Optional[TeacherProfile],
+    ):
+        """Build the row-level read scope for assessments.
+
+        Admins can read all assessments. Teachers can read their own, platform
+        assessments, and institution-visible assessments owned by their
+        institution or by a teacher at that institution. Students can read only
+        active platform assessments and institution-visible assessments belonging
+        to their institution.
+        """
+        if current_user.role == UserRole.ADMIN:
+            return None
+
+        if current_user.role == UserRole.TEACHER:
+            if teacher_profile is None or teacher_profile.user_id != current_user.id:
+                return false()
+
+            same_institution_teacher_ids = select(TeacherProfile.id).where(
+                TeacherProfile.institution_id == teacher_profile.institution_id
+            )
+            institution_visible = and_(
+                Assessment.visibility == QuestionVisibility.INSTITUTION,
+                or_(
+                    and_(
+                        Assessment.owner_type == "institution",
+                        Assessment.owner_id == teacher_profile.institution_id,
+                    ),
+                    and_(
+                        Assessment.owner_type == "teacher",
+                        Assessment.owner_id.in_(same_institution_teacher_ids),
+                    ),
+                ),
+            )
+            return or_(
+                and_(
+                    Assessment.owner_type == "teacher",
+                    Assessment.owner_id == teacher_profile.id,
+                ),
+                Assessment.visibility == QuestionVisibility.PLATFORM,
+                institution_visible,
+            )
+
+        if current_user.role == UserRole.STUDENT:
+            student_institution_id = select(StudentProfile.institution_id).where(
+                StudentProfile.user_id == current_user.id
+            ).scalar_subquery()
+            institution_visible = and_(
+                Assessment.visibility == QuestionVisibility.INSTITUTION,
+                or_(
+                    and_(
+                        Assessment.owner_type == "institution",
+                        Assessment.owner_id == student_institution_id,
+                    ),
+                    and_(
+                        Assessment.owner_type == "teacher",
+                        Assessment.owner_id.in_(
+                            select(TeacherProfile.id).where(
+                                TeacherProfile.institution_id == student_institution_id
+                            )
+                        ),
+                    ),
+                ),
+            )
+            return and_(
+                Assessment.status == AssessmentStatus.ACTIVE,
+                or_(
+                    Assessment.visibility == QuestionVisibility.PLATFORM,
+                    institution_visible,
+                ),
+            )
+
+        return false()
 
     async def get_assessment(
         self,
@@ -173,6 +299,10 @@ class AssessmentService:
                 selectinload(Assessment.questions).selectinload(AssessmentQuestion.question)
             )
 
+        access_condition = self._assessment_access_condition(current_user, teacher_profile)
+        if access_condition is not None:
+            query = query.where(access_condition)
+
         query = query.where(Assessment.id == assessment_id)
         result = await db.execute(query)
         assessment = result.scalar_one_or_none()
@@ -180,17 +310,33 @@ class AssessmentService:
         if not assessment:
             return None
 
-        if current_user.role == UserRole.STUDENT:
-            if assessment.status not in (AssessmentStatus.ACTIVE, AssessmentStatus.DRAFT):
-                if assessment.visibility == QuestionVisibility.TEACHER_PRIVATE:
-                    if assessment.owner_type == "teacher" and teacher_profile:
-                        pass
-                    else:
-                        return None
-                elif assessment.visibility == QuestionVisibility.INSTITUTION_PRIVATE:
-                    pass
-
         return assessment
+
+    async def get_assessment_question_assignments(
+        self,
+        db: AsyncSession,
+        assessment_id: uuid.UUID,
+        current_user: User,
+        teacher_profile: Optional[TeacherProfile],
+    ) -> Optional[List[AssessmentQuestion]]:
+        """Return ordered assignments only when both assessment and questions are readable."""
+        assessment = await self.get_assessment(
+            db, assessment_id, current_user, teacher_profile, include_questions=True
+        )
+        if assessment is None:
+            return None
+
+        from app.services.question_service import get_question_service
+
+        question_service = get_question_service()
+        for assignment in assessment.questions:
+            if assignment.question is None or not await question_service._can_read_question(
+                assignment.question, current_user, teacher_profile, db
+            ):
+                raise AssessmentPermissionError(
+                    "Assigned questions are not available within your permitted scope"
+                )
+        return assessment.questions
 
     async def list_assessments(
         self,
@@ -199,8 +345,11 @@ class AssessmentService:
         current_user: User,
         teacher_profile: Optional[TeacherProfile],
     ) -> Tuple[List[Assessment], int]:
-        """List assessments with filtering and pagination."""
+        """List assessments scoped to records the caller may read."""
         query = select(Assessment)
+        access_condition = self._assessment_access_condition(current_user, teacher_profile)
+        if access_condition is not None:
+            query = query.where(access_condition)
 
         if params.assessment_type:
             query = query.where(Assessment.assessment_type.in_(params.assessment_type))
@@ -257,6 +406,26 @@ class AssessmentService:
             raise AssessmentPermissionError("Not authorized to update this assessment")
 
         update_data = data.model_dump(exclude_unset=True)
+        question_ids = update_data.pop("question_ids", None)
+        if question_ids is not None:
+            if assessment.status != AssessmentStatus.DRAFT:
+                raise AssessmentValidationError(
+                    "Assigned questions can only be changed while the assessment is a draft"
+                )
+            attempt_result = await db.execute(
+                select(AssessmentAttempt.id)
+                .where(AssessmentAttempt.assessment_id == assessment_id)
+                .limit(1)
+            )
+            if attempt_result.scalar_one_or_none() is not None:
+                raise AssessmentValidationError(
+                    "Assigned questions cannot be changed after an attempt has started"
+                )
+            questions = await self._validate_question_assignments(
+                db, question_ids, current_user, teacher_profile
+            )
+            await self._replace_question_assignments(db, assessment, questions)
+
         for key, value in update_data.items():
             setattr(assessment, key, value)
 
@@ -382,7 +551,7 @@ class AssessmentService:
         question_id = data.question_id
 
         result = await db.execute(
-            select(Question).where(Question.id == question_id)
+            select(Question).where(Question.id == question_id).options(selectinload(Question.options))
         )
         question = result.scalar_one_or_none()
         if not question:
@@ -420,7 +589,7 @@ class AssessmentService:
             raise AssessmentValidationError("Attempt is not in progress")
 
         result = await db.execute(
-            select(Question).where(Question.id == question_id)
+            select(Question).where(Question.id == question_id).options(selectinload(Question.options))
         )
         question = result.scalar_one_or_none()
         if not question:
@@ -439,8 +608,7 @@ class AssessmentService:
         answer_data = data.answer_data or {}
         grading_result = await self._grade_answer(db, question, answer_data, attempt)
 
-        if attempt.responses is None:
-            attempt.responses = {}
+        responses = dict(attempt.responses or {})
 
         safe_answer_data = {}
         for k, v in answer_data.items():
@@ -451,13 +619,15 @@ class AssessmentService:
             else:
                 safe_answer_data[k] = v
 
-        attempt.responses[str(question_id)] = {
+        responses[str(question_id)] = {
             "answer_data": safe_answer_data,
             "is_correct": grading_result["is_correct"],
             "points_earned": grading_result["points_earned"],
             "time_spent_seconds": 0,
             "scoring_details": grading_result["scoring_details"],
         }
+        attempt.responses = responses
+        flag_modified(attempt, "responses")
 
         if attempt.points_earned is None:
             attempt.points_earned = 0
@@ -537,9 +707,55 @@ class AssessmentService:
         else:
             raise AssessmentValidationError(f"Unknown action: {action}")
 
+        if action == "submit":
+            await self._apply_gamification_for_submit(db, attempt, assessment)
+
         await db.flush()
         await db.refresh(attempt)
         return attempt
+
+    async def _apply_gamification_for_submit(
+        self,
+        db: AsyncSession,
+        attempt: AssessmentAttempt,
+        assessment: Assessment,
+    ) -> None:
+        """Award XP, record activity and refresh the diagnostic learning profile.
+
+        Gamification errors are logged but never block an attempt submission.
+        """
+        import logging
+
+        logger = logging.getLogger(__name__)
+        try:
+            from app.services.gamification_service import get_gamification_service
+
+            gs = get_gamification_service()
+            score = attempt.score or 0.0
+            xp = max(5, int(round(score / 10)))
+            if attempt.passed:
+                xp += 5
+            await gs.award_activity_xp(
+                db,
+                attempt.student_id,
+                xp,
+                event_type="attempt_submitted",
+                event_key=f"assessment_attempt:{attempt.id}",
+                description=f"Completed {assessment.title}",
+                source_type="assessment",
+                source_id=attempt.id,
+                commit=False,
+            )
+            await gs.record_activity(db, attempt.student_id, commit=False)
+
+            if assessment.assessment_type == AssessmentType.DIAGNOSTIC:
+                from app.services.learning_journey_service import get_learning_journey_service
+
+                await get_learning_journey_service().handle_diagnostic_attempt(db, attempt)
+
+            await gs.evaluate_achievements(db, attempt.student_id, commit=False)
+        except Exception:
+            logger.exception("Gamification integration failed for attempt %s", attempt.id)
 
     async def get_attempt_result(
         self,
@@ -730,7 +946,7 @@ class AssessmentService:
                 AssessmentAttempt.student_id == current_user.id,
             ).options(
                 selectinload(AssessmentAttempt.assessment),
-                selectinload(AssessmentAttempt.assessment).selectinload(Assessment.questions),
+                selectinload(AssessmentAttempt.assessment).selectinload(Assessment.questions).selectinload(AssessmentQuestion.question),
             )
         )
         attempt = result.scalar_one_or_none()
@@ -946,7 +1162,7 @@ class AssessmentService:
                 AssessmentAttempt.id == attempt_id,
             ).options(
                 selectinload(AssessmentAttempt.assessment),
-                selectinload(AssessmentAttempt.assessment).selectinload(Assessment.questions),
+                selectinload(AssessmentAttempt.assessment).selectinload(Assessment.questions).selectinload(AssessmentQuestion.question),
                 selectinload(AssessmentAttempt.student),
             )
         )
@@ -988,6 +1204,15 @@ class AssessmentService:
         score = 0.0
         points_earned = 0.0
         scoring_details = {}
+
+        # Derive grading metadata from the stored options instead of relying on
+        # unmapped dynamic attributes.
+        if not hasattr(question, "correct_option_ids") or question.correct_option_ids is None:
+            question.correct_option_ids = [o.id for o in (question.options or []) if o.is_correct]
+        if not hasattr(question, "coding_problem"):
+            question.coding_problem = None
+        if not hasattr(question, "short_answer_text"):
+            question.short_answer_text = None
 
         if question.question_type == QuestionType.MCQ_SINGLE:
             is_correct, score = self._grade_mcq(question, submission.selected_option_ids or [])

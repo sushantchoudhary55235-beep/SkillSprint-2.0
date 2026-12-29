@@ -386,6 +386,71 @@ class TestJWTAuthentication:
         response = await client.get("/api/v1/auth/me")
         assert response.status_code == 401
 
+    async def test_supabase_auth_dependency_resolves_explicit_mapping(
+        self, client: AsyncClient, test_session: AsyncSession, created_student: User, monkeypatch
+    ):
+        from app.core import dependencies
+        from app.core.config import settings
+        from app.models.supabase_user import SupabaseUser
+
+        supabase_id = uuid4()
+        test_session.add(SupabaseUser(supabase_id=supabase_id, user_id=created_student.id))
+        await test_session.commit()
+        monkeypatch.setattr(settings, "SUPABASE_URL", "https://test-project.supabase.co")
+        monkeypatch.setattr(settings, "JWT_SECRET_KEY", "")
+        monkeypatch.setattr(
+            dependencies,
+            "verify_supabase_token",
+            lambda token: {"sub": str(supabase_id), "email": "different@example.com"},
+        )
+
+        response = await client.get(
+            "/api/v1/coding/languages",
+            headers={"Authorization": "Bearer mocked-supabase-token"},
+        )
+        assert response.status_code == 200, response.text
+
+    async def test_supabase_auth_dependency_resolves_email_fallback(
+        self, client: AsyncClient, created_student: User, monkeypatch
+    ):
+        from app.core import dependencies
+        from app.core.config import settings
+
+        monkeypatch.setattr(settings, "SUPABASE_URL", "https://test-project.supabase.co")
+        monkeypatch.setattr(settings, "JWT_SECRET_KEY", "")
+        monkeypatch.setattr(
+            dependencies,
+            "verify_supabase_token",
+            lambda token: {
+                "sub": str(uuid4()),
+                "email": created_student.email,
+            },
+        )
+
+        response = await client.get(
+            "/api/v1/coding/languages",
+            headers={"Authorization": "Bearer mocked-supabase-token"},
+        )
+        assert response.status_code == 200, response.text
+
+    async def test_legacy_jwt_still_authenticates_dependency_route(
+        self, client: AsyncClient, created_student: User, monkeypatch
+    ):
+        from app.core.config import settings
+
+        monkeypatch.setattr(settings, "SUPABASE_URL", "")
+        monkeypatch.setattr(settings, "SUPABASE_JWKS_URI", "")
+        token = AuthService().create_access_token(
+            user_id=created_student.id,
+            email=created_student.email,
+            role=created_student.role,
+        )
+        response = await client.get(
+            "/api/v1/coding/languages",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert response.status_code == 200, response.text
+
     async def test_token_expiration(self):
         """Test expired token is rejected."""
         # This would require manipulating token expiration time

@@ -279,7 +279,7 @@ class LocalExecutionProvider(CodeExecutionProvider):
             for i, test_case in enumerate(test_cases):
                 try:
                     # Run the test case
-                    started_at = time.perf_counter()
+                    started_at = time.monotonic()
                     proc = await asyncio.create_subprocess_exec(
                         "python3", temp_file, str(i),
                         stdin=asyncio.subprocess.PIPE,
@@ -292,27 +292,26 @@ class LocalExecutionProvider(CodeExecutionProvider):
                             proc.communicate(input=test_case.input_data.encode()),
                             timeout=execution_timeout_ms / 1000.0
                         )
+                        elapsed_ms = max(0, int((time.monotonic() - started_at) * 1000))
                     except asyncio.TimeoutError:
+                        elapsed_ms = max(0, int((time.monotonic() - started_at) * 1000))
                         proc.kill()
                         await proc.communicate()
+                        total_time += elapsed_ms
                         test_results.append(TestCaseResult(
                             test_case_index=i,
                             passed=False,
                             input_data=test_case.input_data,
                             expected_output=test_case.expected_output,
                             actual_output="",
-                            execution_time_ms=execution_timeout_ms,
+                            execution_time_ms=elapsed_ms,
                             memory_used_mb=0,
                             status=ExecutionStatus.RUNTIME_ERROR,
                             error_message="Execution timed out",
                         ))
                         continue
 
-                    execution_time = min(
-                        int((time.perf_counter() - started_at) * 1000),
-                        execution_timeout_ms,
-                    )
-                    total_time += execution_time
+                    total_time += elapsed_ms
 
                     # Parse output (JSON format from runner)
                     try:
@@ -331,7 +330,7 @@ class LocalExecutionProvider(CodeExecutionProvider):
                             input_data=test_case.input_data,
                             expected_output=test_case.expected_output,
                             actual_output=actual_output,
-                            execution_time_ms=execution_time,
+                            execution_time_ms=elapsed_ms,
                             memory_used_mb=memory_used,
                             status=ExecutionStatus.COMPLETED if passed else ExecutionStatus.RUNTIME_ERROR,
                         ))
@@ -344,20 +343,22 @@ class LocalExecutionProvider(CodeExecutionProvider):
                             input_data=test_case.input_data,
                             expected_output=test_case.expected_output,
                             actual_output="",
-                            execution_time_ms=execution_time,
+                            execution_time_ms=elapsed_ms,
                             memory_used_mb=0,
                             status=ExecutionStatus.RUNTIME_ERROR,
                             error_message=error_output or "Unknown error",
                         ))
 
                 except Exception as e:
+                    elapsed_ms = max(0, int((time.monotonic() - started_at) * 1000))
+                    total_time += elapsed_ms
                     test_results.append(TestCaseResult(
                         test_case_index=i,
                         passed=False,
                         input_data=test_case.input_data,
                         expected_output=test_case.expected_output,
                         actual_output="",
-                        execution_time_ms=0,
+                        execution_time_ms=elapsed_ms,
                         memory_used_mb=0,
                         status=ExecutionStatus.INTERNAL_ERROR,
                         error_message=str(e),

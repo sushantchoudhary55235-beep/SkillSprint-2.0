@@ -717,6 +717,11 @@ class AssessmentQuestionLinkResponse(BaseModel):
         from_attributes = True
 
 
+class AssessmentDetailResponse(AssessmentResponse):
+    """Assessment detail including its ordered question assignments."""
+    questions: List[AssessmentQuestionLinkResponse] = Field(default_factory=list)
+
+
 class AssessmentCreate(BaseModel):
     title: str = Field(..., min_length=1, max_length=300)
     description: Optional[str] = Field(None)
@@ -740,6 +745,10 @@ class AssessmentUpdate(BaseModel):
     allow_negative_marking: Optional[bool] = Field(None)
     negative_marking_value: Optional[float] = Field(None, ge=0, le=1)
     passing_score: Optional[float] = Field(None, ge=0, le=100)
+    question_ids: Optional[List[UUID]] = Field(
+        None,
+        description="Replace the ordered question assignments while the assessment is a draft",
+    )
 
 
 class QuestionAnswerSubmission(BaseModel):

@@ -5,6 +5,7 @@ Centralized application configuration using Pydantic Settings.
 """
 
 from typing import List
+from urllib.parse import urlparse
 from pydantic_settings import BaseSettings
 from pydantic import Field
 
@@ -15,8 +16,8 @@ class Settings(BaseSettings):
     # Application
     APP_NAME: str = "SkillSprint"
     APP_VERSION: str = "1.0.0"
-    APP_ENV: str = "development"
-    DEBUG: bool = True
+    APP_ENV: str = "production"
+    DEBUG: bool = False
 
     # Schema auto-creation is disabled by default. It must be explicitly
     # enabled only for a disposable development database. It is never
@@ -97,9 +98,69 @@ class Settings(BaseSettings):
     )
 
     class Config:
-        env_file = ".env"
+        # `.env.local` (git-ignored) overrides `.env` for local development.
+        # The existing `.env` (Supabase) configuration stays unchanged.
+        env_file = (".env", ".env.local")
         env_file_encoding = "utf-8"
         case_sensitive = True
 
 
 settings = Settings()
+
+
+def validate_production_settings(config: Settings | None = None) -> None:
+    """Fail startup when production is configured with unsafe defaults."""
+    config = config or settings
+    if config.APP_ENV.strip().lower() not in {"prod", "production"}:
+        return
+
+    problems: list[str] = []
+    if config.DEBUG:
+        problems.append("DEBUG must be false")
+    if config.AUTO_CREATE_SCHEMA:
+        problems.append("AUTO_CREATE_SCHEMA must be false")
+    if not config.DATABASE_URL or not config.DATABASE_URL.lower().startswith("postgresql+"):
+        problems.append("DATABASE_URL must use an async PostgreSQL driver")
+    placeholder_markers = ("change-in-production", "your-secret", "replace", "placeholder")
+    if (
+        len(config.JWT_SECRET_KEY.encode("utf-8")) < 32
+        or any(marker in config.JWT_SECRET_KEY.lower() for marker in placeholder_markers)
+    ):
+        problems.append("JWT_SECRET_KEY must be a non-placeholder secret of at least 32 bytes")
+    supabase_endpoint = config.SUPABASE_JWKS_URI or config.SUPABASE_URL
+    if not (supabase_endpoint or config.SUPABASE_JWT_SECRET):
+        problems.append("Supabase JWT verification must be configured")
+    elif supabase_endpoint:
+        parsed_supabase = urlparse(supabase_endpoint.strip())
+        if (
+            parsed_supabase.scheme != "https"
+            or not parsed_supabase.hostname
+            or parsed_supabase.hostname in {"localhost", "127.0.0.1", "::1"}
+            or any(marker in parsed_supabase.hostname.lower() for marker in ("your-project", "example", "placeholder", "replace"))
+        ):
+            problems.append("Supabase endpoint must be a configured HTTPS project URL")
+    if config.SUPABASE_JWT_SECRET and any(
+        marker in config.SUPABASE_JWT_SECRET.lower() for marker in placeholder_markers
+    ):
+        problems.append("SUPABASE_JWT_SECRET must not be a placeholder")
+    if not config.SUPABASE_ANON_KEY or any(
+        marker in config.SUPABASE_ANON_KEY.lower() for marker in placeholder_markers
+    ):
+        problems.append("SUPABASE_ANON_KEY must be configured for the frontend")
+    if not config.CORS_ORIGINS:
+        problems.append("CORS_ORIGINS must contain explicit origins")
+    else:
+        for origin in config.CORS_ORIGINS:
+            parsed_origin = urlparse(origin.strip())
+            if (
+                parsed_origin.scheme != "https"
+                or not parsed_origin.netloc
+                or parsed_origin.hostname in {"localhost", "127.0.0.1", "::1"}
+                or parsed_origin.hostname is None
+                or any(marker in parsed_origin.hostname.lower() for marker in ("your-domain", "example", "placeholder", "replace"))
+            ):
+                problems.append("CORS_ORIGINS must contain valid HTTPS production origins")
+                break
+
+    if problems:
+        raise RuntimeError("Invalid production configuration: " + ", ".join(problems))

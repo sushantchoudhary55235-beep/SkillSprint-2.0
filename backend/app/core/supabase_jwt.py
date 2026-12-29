@@ -134,19 +134,20 @@ _jwks_client: Optional[SupabaseJwksClient] = None
 def get_jwks_client() -> SupabaseJwksClient:
     """Get or create the module-level JWKS client."""
     global _jwks_client
-    if _jwks_client is None:
-        jwks_uri = settings.SUPABASE_JWKS_URI
-        if not jwks_uri:
-            # Fallback to default JWKS URI construction from SUPABASE_URL
-            supabase_url = settings.SUPABASE_URL
-            if supabase_url:
-                # Remove trailing slash if present
-                supabase_url = supabase_url.rstrip("/")
-                jwks_uri = f"{supabase_url}/auth/v1/jwks"
-            else:
-                raise SupabaseJwksError(
-                    "SUPABASE_JWKS_URI or SUPABASE_URL not configured"
-                )
+    jwks_uri = settings.SUPABASE_JWKS_URI
+    if not jwks_uri:
+        # Fallback to default JWKS URI construction from SUPABASE_URL
+        supabase_url = settings.SUPABASE_URL
+        if supabase_url:
+            # Remove trailing slash if present
+            supabase_url = supabase_url.rstrip("/")
+            jwks_uri = f"{supabase_url}/auth/v1/jwks"
+        else:
+            raise SupabaseJwksError(
+                "SUPABASE_JWKS_URI or SUPABASE_URL not configured"
+            )
+
+    if _jwks_client is None or _jwks_client.jwks_uri != jwks_uri:
         _jwks_client = SupabaseJwksClient(jwks_uri)
     return _jwks_client
 

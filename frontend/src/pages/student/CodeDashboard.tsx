@@ -28,6 +28,7 @@ export function CodeDashboard() {
 
   useEffect(() => {
     if (!isAuthenticated) return;
+    const controller = new AbortController();
 
     const load = async () => {
       try {
@@ -36,17 +37,20 @@ export function CodeDashboard() {
         const data = await fetchCodingQuestions({
           difficulty: difficultyFilter === 'all' ? null : difficultyFilter,
           topic: topicFilter === 'all' ? null : TOPIC_TO_CATEGORY_NAME[topicFilter] || null,
-        });
+        }, controller.signal);
         setProblems(data);
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to load coding problems');
-        setProblems([]);
+        if (!controller.signal.aborted) {
+          setError(err instanceof Error ? err.message : 'Failed to load coding problems');
+          setProblems([]);
+        }
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     };
 
     load();
+    return () => controller.abort();
   }, [isAuthenticated, difficultyFilter, topicFilter]);
 
   // Client-side filter as fallback (backend does difficulty filter, topic via category_name)

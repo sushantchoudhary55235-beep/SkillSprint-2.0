@@ -21,6 +21,8 @@ from app.schemas.question import (
     AssessmentCreate,
     AssessmentUpdate,
     AssessmentResponse,
+    AssessmentDetailResponse,
+    AssessmentQuestionLinkResponse,
     AssessmentListResponse,
     AssessmentListInfo,
     AssessmentStudentResponse,
@@ -70,7 +72,7 @@ async def _resolve_teacher_profile(
 
 # ==================== Assessment CRUD ====================
 
-@router.post("/assessments", response_model=AssessmentResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/assessments", response_model=AssessmentDetailResponse, status_code=status.HTTP_201_CREATED)
 async def create_assessment(
     data: AssessmentCreate,
     db: AsyncSession = Depends(get_db),
@@ -91,7 +93,10 @@ async def create_assessment(
     except AssessmentValidationError as e:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
 
-    return AssessmentResponse.from_orm(assessment)
+    detail = await assessment_service.get_assessment(
+        db, assessment.id, current_user, tp, include_questions=True
+    )
+    return AssessmentDetailResponse.from_orm(detail or assessment)
 
 @router.get("/assessments/{assessment_id}", response_model=AssessmentResponse)
 async def get_assessment(
@@ -102,12 +107,42 @@ async def get_assessment(
 ):
     tp = await _resolve_teacher_profile(db, current_user)
     assessment = await assessment_service.get_assessment(
-        db, assessment_id, current_user, tp, include_questions=True
+        db, assessment_id, current_user, tp
     )
     if not assessment:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assessment not found")
 
     return AssessmentResponse.from_orm(assessment)
+
+
+@router.get(
+    "/assessments/{assessment_id}/questions",
+    response_model=List[AssessmentQuestionLinkResponse],
+)
+async def get_assessment_question_assignments(
+    assessment_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+    assessment_service: AssessmentService = Depends(get_assessment_service),
+):
+    """Return ordered assigned question details to teachers/admins with assessment access."""
+    if current_user.role == UserRole.STUDENT:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Students cannot view assessment question assignments",
+        )
+
+    tp = await _resolve_teacher_profile(db, current_user)
+    try:
+        assignments = await assessment_service.get_assessment_question_assignments(
+            db, assessment_id, current_user, tp
+        )
+    except AssessmentPermissionError as e:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+
+    if assignments is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assessment not found")
+    return [AssessmentQuestionLinkResponse.from_orm(item) for item in assignments]
 
 @router.get("/assessments", response_model=AssessmentListResponse)
 async def list_assessments(
@@ -129,9 +164,9 @@ async def list_assessments(
     params = AssessmentListParams(
         page=page,
         page_size=page_size,
-        assessment_type=assessment_type,
-        status=status,
-        visibility=visibility,
+        assessment_type=[assessment_type.value] if assessment_type else None,
+        status=[s.value for s in status] if status else None,
+        visibility=[v.value for v in visibility] if visibility else None,
         owner_type=owner_type,
         owner_id=owner_id,
         q=q,
@@ -162,7 +197,7 @@ async def list_assessments(
         page_size=params.page_size,
     )
 
-@router.patch("/assessments/{assessment_id}", response_model=AssessmentResponse)
+@router.patch("/assessments/{assessment_id}", response_model=AssessmentDetailResponse)
 async def update_assessment(
     assessment_id: UUID,
     data: AssessmentUpdate,
@@ -183,7 +218,10 @@ async def update_assessment(
     if not assessment:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assessment not found")
 
-    return AssessmentResponse.from_orm(assessment)
+    detail = await assessment_service.get_assessment(
+        db, assessment_id, current_user, tp, include_questions=True
+    )
+    return AssessmentDetailResponse.from_orm(detail or assessment)
 
 @router.post("/assessments/{assessment_id}/publish", response_model=AssessmentResponse)
 async def publish_assessment(

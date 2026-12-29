@@ -13,7 +13,8 @@ from sqlalchemy import select, func, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.models.user import User
+from app.models.user import User, UserRole, UserStatus
+from app.models.student_profile import StudentProfile
 from app.models.gamification import (
     XpLevel,
     Badge,
@@ -574,6 +575,242 @@ class GamificationService:
         result = await db.execute(query)
         items = list(result.scalars().all())
         return items, total
+
+    # ---- activity integration helpers ----
+
+    async def award_activity_xp(
+        self,
+        db: AsyncSession,
+        student_id: uuid.UUID,
+        xp_earned: int,
+        event_type: str,
+        event_key: str,
+        description: Optional[str] = None,
+        source_type: Optional[str] = None,
+        source_id: Optional[uuid.UUID] = None,
+        *,
+        commit: bool = False,
+    ) -> Optional[XpAward]:
+        """Award XP for a real activity; return None when the event was already rewarded."""
+        if xp_earned <= 0:
+            return None
+        try:
+            return await self.award_xp(
+                db,
+                student_id,
+                xp_earned,
+                event_type,
+                event_key,
+                description=description,
+                source_type=source_type,
+                source_id=source_id,
+                commit=commit,
+            )
+        except XpAwardDuplicateError:
+            return None
+
+    async def evaluate_achievements(
+        self,
+        db: AsyncSession,
+        student_id: uuid.UUID,
+        *,
+        commit: bool = False,
+    ) -> List[str]:
+        """Unlock every achievement whose condition the student now meets.
+
+        Conditions are derived from stored XP, streak and activity rows only.
+        Unknown achievement codes (for example in test databases without seeds)
+        are skipped.
+        """
+        from app.models.question import AssessmentAttempt, AssessmentAttemptStatus
+        from app.models.learning_journey import LearningProfile, DailyLearningSession
+
+        earned_result = await db.execute(
+            select(Achievement.code)
+            .join(StudentAchievement, StudentAchievement.achievement_id == Achievement.id)
+            .where(StudentAchievement.student_id == student_id)
+        )
+        earned_codes = set(earned_result.scalars().all())
+
+        xp_row = await self.get_student_xp_level(db, student_id)
+        total_xp = xp_row.total_xp if xp_row else 0
+        streak_row = await self._get_streak_row(db, student_id)
+        current_streak = streak_row.current_streak if streak_row else 0
+
+        attempts_result = await db.execute(
+            select(func.count(AssessmentAttempt.id)).where(
+                AssessmentAttempt.student_id == student_id,
+                AssessmentAttempt.status.in_(
+                    [AssessmentAttemptStatus.SUBMITTED, AssessmentAttemptStatus.COMPLETED]
+                ),
+            )
+        )
+        completed_attempts = attempts_result.scalar() or 0
+
+        daily_completed = await db.execute(
+            select(DailyLearningSession).where(
+                DailyLearningSession.student_id == student_id,
+                DailyLearningSession.completed.is_(True),
+            )
+        )
+        completed_sessions = list(daily_completed.scalars().all())
+        daily_count = sum(1 for s in completed_sessions if s.mode == "daily")
+        perfect_challenge = any(
+            s.mode == "challenge"
+            and s.total_questions > 0
+            and s.correct_count == s.total_questions
+            for s in completed_sessions
+        )
+
+        profile_result = await db.execute(
+            select(LearningProfile).where(LearningProfile.student_id == student_id)
+        )
+        profile = profile_result.scalar_one_or_none()
+        diagnostic_done = bool(profile and profile.diagnostic_attempt_id)
+
+        conditions = {
+            "first_steps": completed_attempts > 0 or len(completed_sessions) > 0,
+            "diagnostic_done": diagnostic_done,
+            "streak_7": current_streak >= 7,
+            "streak_30": current_streak >= 30,
+            "xp_100": total_xp >= 100,
+            "xp_500": total_xp >= 500,
+            "daily_learner": daily_count >= 1,
+            "daily_5": daily_count >= 5,
+            "challenge_winner": perfect_challenge,
+        }
+
+        newly_unlocked: List[str] = []
+        for code, met in conditions.items():
+            if not met or code in earned_codes:
+                continue
+            try:
+                await self.try_unlock_achievement(db, student_id, code, commit=False)
+                newly_unlocked.append(code)
+            except AchievementAlreadyUnlockedError:
+                continue
+            except GamificationError:
+                # Achievement definition is not present in this database.
+                continue
+
+        if commit:
+            await db.commit()
+        return newly_unlocked
+
+    async def get_leaderboard(
+        self,
+        db: AsyncSession,
+        student_id: uuid.UUID,
+        *,
+        scope: str = "global",
+        period: str = "all",
+        page: int = 1,
+        page_size: int = 20,
+    ) -> Dict[str, Any]:
+        """Return an XP leaderboard without exposing email or profile identifiers.
+
+        period: all | weekly | monthly. Weekly/monthly rankings only include
+        XP awards recorded inside the current UTC week/month.
+        """
+        if scope not in {"global", "institution"}:
+            raise GamificationError("scope must be 'global' or 'institution'")
+        if period not in {"all", "weekly", "monthly"}:
+            raise GamificationError("period must be 'all', 'weekly' or 'monthly'")
+
+        institution_id = None
+        if scope == "institution":
+            profile_result = await db.execute(
+                select(StudentProfile.institution_id).where(
+                    StudentProfile.user_id == student_id
+                )
+            )
+            institution_id = profile_result.scalar_one_or_none()
+            if institution_id is None:
+                return {
+                    "scope": scope,
+                    "period": period,
+                    "items": [],
+                    "total_students": 0,
+                    "current_student_rank": None,
+                    "page": page,
+                    "page_size": page_size,
+                }
+
+        if period == "all":
+            xp_expr = func.coalesce(StudentXpLevel.total_xp, 0)
+            query = (
+                select(
+                    User,
+                    xp_expr.label("xp"),
+                    StudentXpLevel.level,
+                )
+                .outerjoin(StudentXpLevel, StudentXpLevel.student_id == User.id)
+                .where(User.role == UserRole.STUDENT, User.status == UserStatus.ACTIVE)
+            )
+        else:
+            now = datetime.now(timezone.utc)
+            if period == "weekly":
+                period_start = datetime(
+                    now.year, now.month, now.day, tzinfo=timezone.utc
+                ) - timedelta(days=now.weekday())
+            else:
+                period_start = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
+            period_xp = (
+                select(
+                    XpAward.student_id.label("student_id"),
+                    func.sum(XpAward.xp_earned).label("xp"),
+                )
+                .where(XpAward.created_at >= period_start)
+                .group_by(XpAward.student_id)
+                .subquery()
+            )
+            xp_expr = func.coalesce(period_xp.c.xp, 0)
+            query = (
+                select(User, xp_expr.label("xp"), StudentXpLevel.level)
+                .join(period_xp, period_xp.c.student_id == User.id)
+                .outerjoin(StudentXpLevel, StudentXpLevel.student_id == User.id)
+                .where(User.role == UserRole.STUDENT, User.status == UserStatus.ACTIVE)
+            )
+
+        if scope == "institution":
+            query = query.join(StudentProfile, StudentProfile.user_id == User.id).where(
+                StudentProfile.institution_id == institution_id
+            )
+
+        query = query.order_by(
+            xp_expr.desc(),
+            User.full_name.asc(),
+            User.id.asc(),
+        )
+        result = await db.execute(query)
+        ranked_rows = list(result.all())
+        total = len(ranked_rows)
+        current_rank = next(
+            (index for index, row in enumerate(ranked_rows, start=1) if row[0].id == student_id),
+            None,
+        )
+        start = (page - 1) * page_size
+        page_rows = ranked_rows[start : start + page_size]
+        items = [
+            {
+                "rank": start + index,
+                "student_id": user.id,
+                "display_name": user.full_name,
+                "total_xp": int(total_xp or 0),
+                "level": level or 1,
+                "is_current_student": user.id == student_id,
+            }
+            for index, (user, total_xp, level) in enumerate(page_rows, start=1)
+        ]
+        return {
+            "scope": scope,
+            "period": period,
+            "items": items,
+            "total_students": total,
+            "current_student_rank": current_rank,
+            "page": page,
+            "page_size": page_size,
+        }
 
 
 def get_gamification_service() -> GamificationService:

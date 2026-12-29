@@ -39,14 +39,15 @@ export function CodeProblem() {
   // Load question + languages when auth or questionId changes
   useEffect(() => {
     if (!isAuthenticated || !questionId) return;
+    const controller = new AbortController();
 
     const load = async () => {
       try {
         setLoading(true);
         setError(null);
         const [data, langs] = await Promise.all([
-          fetchCodingQuestion(questionId),
-          api.request<SupportedLanguageInfo[]>('/coding/languages', { method: 'GET' }),
+          fetchCodingQuestion(questionId, controller.signal),
+          api.request<SupportedLanguageInfo[]>('/coding/languages', { method: 'GET', signal: controller.signal }),
         ]);
         setQuestion(data);
         setLanguages(langs);
@@ -56,13 +57,16 @@ export function CodeProblem() {
         setSubmissions([]);
         setSelectedLanguage(langs.find((l: SupportedLanguageInfo) => l.id === 'python')?.id || langs[0]?.id || '');
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to load coding problem');
+        if (!controller.signal.aborted) {
+          setError(err instanceof Error ? err.message : 'Failed to load coding problem');
+        }
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     };
 
     load();
+    return () => controller.abort();
   }, [isAuthenticated, questionId]);
 
   // Single polling effect: starts when lastSubmissionId is set, stops on terminal status
@@ -76,14 +80,14 @@ export function CodeProblem() {
       if (!lastSubmissionId || !mountedRef.current) return;
 
       try {
-        const result = await api.getExecutionResult(lastSubmissionId);
+        const result = await api.getExecutionResult(lastSubmissionId, abortControllerRef.current?.signal);
         if (!mountedRef.current) return;
 
         setExecutionResult(result);
 
         if (TERMINAL_STATUSES.has(result.status)) {
           clearInterval(pollingTimerRef.current!);
-          await loadSubmissions();
+          await loadSubmissions(abortControllerRef.current?.signal);
         }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -118,16 +122,17 @@ export function CodeProblem() {
     };
   }, []);
 
-  const loadSubmissions = async () => {
+  const loadSubmissions = async (signal?: AbortSignal) => {
     if (!question?.id) return;
     try {
       setSubmissionLoading(true);
-      const list = await api.getSubmissionHistory(question.id);
+      const list = await api.getSubmissionHistory(question.id, signal);
       if (list) setSubmissions(list);
-    } catch {
+    } catch (err) {
+      if (signal?.aborted) return;
       /* silent */
     } finally {
-      setSubmissionLoading(false);
+      if (!signal?.aborted) setSubmissionLoading(false);
     }
   };
 

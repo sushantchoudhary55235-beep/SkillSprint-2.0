@@ -69,7 +69,7 @@ class TestLegacyTokenVerification:
                 "exp": int(datetime.now(timezone.utc).timestamp()) + 3600,
             }
             # Sign with wrong secret
-            token = pyjwt.encode(payload, "wrong_secret", algorithm="HS256")
+            token = pyjwt.encode(payload, "wrong_secret_for_testing_purposes_only_32_bytes", algorithm="HS256")
 
             with pytest.raises(LegacyTokenError):
                 verify_legacy_token(token)
@@ -107,7 +107,7 @@ class TestLegacyTokenVerification:
 
             token = pyjwt.encode(
                 {"sub": str(uuid4())},
-                "some_secret",
+                "some_secret_for_testing_purposes_only_32_bytes",
                 algorithm="HS256"
             )
 
@@ -161,7 +161,7 @@ class TestSupabaseJwtVerificationHS256:
         original_secret = settings.SUPABASE_JWT_SECRET
 
         try:
-            settings.SUPABASE_JWT_SECRET = "correct_secret"
+            settings.SUPABASE_JWT_SECRET = "correct_secret_for_testing_purposes_only_32_bytes"
             settings.SUPABASE_URL = ""
             settings.SUPABASE_JWKS_URI = ""
 
@@ -170,7 +170,7 @@ class TestSupabaseJwtVerificationHS256:
                 "iat": int(datetime.now(timezone.utc).timestamp()),
                 "exp": int(datetime.now(timezone.utc).timestamp()) + 3600,
             }
-            token = pyjwt.encode(payload, "wrong_secret", algorithm="HS256")
+            token = pyjwt.encode(payload, "wrong_secret_for_testing_purposes_only_32_bytes", algorithm="HS256")
 
             with pytest.raises(SupabaseJwtError):
                 verify_supabase_token(token)
@@ -183,7 +183,7 @@ class TestSupabaseJwtVerificationHS256:
         original_secret = settings.SUPABASE_JWT_SECRET
 
         try:
-            settings.SUPABASE_JWT_SECRET = "test_secret"
+            settings.SUPABASE_JWT_SECRET = "test_secret_for_testing_purposes_only_32_bytes"
             settings.SUPABASE_URL = ""
             settings.SUPABASE_JWKS_URI = ""
 
@@ -193,7 +193,7 @@ class TestSupabaseJwtVerificationHS256:
                 "iat": now - 7200,
                 "exp": now - 3600,
             }
-            token = pyjwt.encode(payload, "test_secret", algorithm="HS256")
+            token = pyjwt.encode(payload, "test_secret_for_testing_purposes_only_32_bytes", algorithm="HS256")
 
             with pytest.raises(SupabaseJwtError):
                 verify_supabase_token(token)
@@ -207,7 +207,7 @@ class TestSupabaseJwtVerificationHS256:
         original_issuer = settings.SUPABASE_JWT_ISSUER
 
         try:
-            settings.SUPABASE_JWT_SECRET = "test_secret"
+            settings.SUPABASE_JWT_SECRET = "test_secret_for_testing_purposes_only_32_bytes"
             settings.SUPABASE_JWT_ISSUER = "https://correct.supabase.co/auth/v1"
             settings.SUPABASE_URL = ""
             settings.SUPABASE_JWKS_URI = ""
@@ -219,7 +219,7 @@ class TestSupabaseJwtVerificationHS256:
                 "iat": now,
                 "exp": now + 3600,
             }
-            token = pyjwt.encode(payload, "test_secret", algorithm="HS256")
+            token = pyjwt.encode(payload, "test_secret_for_testing_purposes_only_32_bytes", algorithm="HS256")
 
             with pytest.raises(SupabaseJwtError, match="issuer"):
                 verify_supabase_token(token)
@@ -234,7 +234,7 @@ class TestSupabaseJwtVerificationHS256:
         original_audience = settings.SUPABASE_JWT_AUDIENCE
 
         try:
-            settings.SUPABASE_JWT_SECRET = "test_secret"
+            settings.SUPABASE_JWT_SECRET = "test_secret_for_testing_purposes_only_32_bytes"
             settings.SUPABASE_JWT_AUDIENCE = "authenticated"
             settings.SUPABASE_URL = ""
             settings.SUPABASE_JWKS_URI = ""
@@ -246,7 +246,7 @@ class TestSupabaseJwtVerificationHS256:
                 "iat": now,
                 "exp": now + 3600,
             }
-            token = pyjwt.encode(payload, "test_secret", algorithm="HS256")
+            token = pyjwt.encode(payload, "test_secret_for_testing_purposes_only_32_bytes", algorithm="HS256")
 
             with pytest.raises(SupabaseJwtError, match="audience"):
                 verify_supabase_token(token)
@@ -546,7 +546,7 @@ class TestSupabaseJwtVerificationJWKS:
 
             token = pyjwt.encode(
                 {"sub": str(uuid4())},
-                "some_secret",
+                "some_secret_for_testing_purposes_only_32_bytes",
                 algorithm="HS256"
             )
 

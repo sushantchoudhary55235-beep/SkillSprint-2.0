@@ -344,3 +344,20 @@ async def student_without_institution_token(student_without_institution):
         role=student_without_institution.role,
     )
     return token
+
+
+@pytest_asyncio.fixture
+async def student_without_institution(test_session):
+    """Create a second active student for cross-user authorization tests."""
+    user = User(
+        email="second.student@example.com",
+        password_hash=pwd_context.hash("TestPass123!"),
+        full_name="Second Student",
+        role=UserRole.STUDENT,
+        status=UserStatus.ACTIVE,
+        is_verified=True,
+    )
+    test_session.add(user)
+    await test_session.commit()
+    await test_session.refresh(user)
+    return user

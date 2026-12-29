@@ -206,3 +206,42 @@ class RewardHistoryParams(BaseModel):
 
     class Config:
         populate_by_name = True
+
+
+class LearningRoadmapItem(BaseModel):
+    category_id: UUID
+    category_name: str
+    category_path: str
+    questions_attempted: int = 0
+    questions_answered: int = 0
+    questions_correct: int = 0
+    accuracy: Optional[float] = None
+    priority: str
+    recommendation: str
+    suggested_questions: int = 10
+    estimated_minutes: int = 20
+
+
+class LearningRoadmapResponse(BaseModel):
+    items: List[LearningRoadmapItem] = []
+    total: int = 0
+    based_on_attempts: int = 0
+
+
+class LeaderboardEntry(BaseModel):
+    rank: int
+    student_id: UUID
+    display_name: str
+    total_xp: int = 0
+    level: int = 1
+    is_current_student: bool = False
+
+
+class LeaderboardResponse(BaseModel):
+    scope: str
+    period: str = "all"
+    items: List[LeaderboardEntry] = []
+    total_students: int = 0
+    current_student_rank: Optional[int] = None
+    page: int = 1
+    page_size: int = 20

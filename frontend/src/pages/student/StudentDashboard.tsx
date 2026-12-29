@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import { api, StudentDashboardData } from '../../services/api';
+import { api, StudentDashboardData, LearningRoadmapData } from '../../services/api';
 import './StudentDashboard.css';
 
 interface DashboardState {
@@ -39,6 +39,17 @@ export function StudentDashboard() {
   }, [isAuthenticated]);
 
   const { data, loading, error } = dashboardState;
+  const [roadmap, setRoadmap] = useState<LearningRoadmapData | null>(null);
+  const [roadmapError, setRoadmapError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    let active = true;
+    api.getLearningRoadmap()
+      .then(result => { if (active) setRoadmap(result); })
+      .catch(() => { if (active) setRoadmapError('Your personalized plan is temporarily unavailable.'); });
+    return () => { active = false; };
+  }, [isAuthenticated]);
 
   const displayName = data?.student?.full_name?.split(' ')[0] || user?.full_name?.split(' ')[0] || 'Student';
 
@@ -132,6 +143,22 @@ export function StudentDashboard() {
             </div>
           )}
         </div>
+      </section>
+
+      <section className="daily-plan-section" aria-labelledby="daily-plan-title">
+        <header className="section-header">
+          <div><p className="daily-plan-eyebrow">A little progress, every day</p><h2 id="daily-plan-title" className="section-title">Your daily learning plan</h2></div>
+          <Link to="/dashboard/roadmap" className="section-link">Full roadmap</Link>
+        </header>
+        <div className="daily-plan-summary"><div className="daily-plan-streak"><span aria-hidden="true">🔥</span><strong>{data?.streak?.current_streak ?? 0}</strong><span>day streak</span></div><p>{roadmap?.based_on_attempts ? `Picked from your progress across ${roadmap.based_on_attempts} assessment${roadmap.based_on_attempts === 1 ? '' : 's'}.` : 'Your plan adapts as you practice. Start with a quick skill check.'}</p></div>
+        {roadmapError && <p className="daily-plan-note" role="status">{roadmapError} You can still start a practice session below.</p>}
+        {roadmap?.items.length ? <div className="daily-plan-list">{roadmap.items.slice(0, 3).map((item, index) => (
+          <article className="daily-plan-item" key={item.category_id}>
+            <span className={`daily-plan-number${index === 0 ? ' featured' : ''}`}>{index === 0 ? '✦' : String(index + 1).padStart(2, '0')}</span>
+            <div className="daily-plan-item-copy"><span className={`daily-plan-priority priority-${item.priority}`}>{item.priority === 'maintain' ? 'Keep sharp' : `${item.priority} priority`}</span><h3>{item.category_name}</h3><p>{item.recommendation}</p><span className="daily-plan-meta">{item.suggested_questions} questions · about {item.estimated_minutes} min · {item.accuracy === null ? 'baseline not set' : `${Math.round(item.accuracy)}% accuracy`}</span></div>
+            <Link className="daily-plan-action" to="/dashboard/ai-quiz" aria-label={`Practice ${item.category_name}`}>Practice <span aria-hidden="true">→</span></Link>
+          </article>
+        ))}</div> : !roadmapError ? <div className="daily-plan-empty"><div><h3>Your first learning session starts here</h3><p>Take a short diagnostic assessment to help tailor the topics in your plan.</p></div><Link to="/dashboard/testing" className="btn btn-primary">Take assessment</Link></div> : <div className="daily-plan-empty"><div><h3>Ready for a quick win?</h3><p>Try a practice quiz or take an assessment to move your skills forward today.</p></div><Link to="/dashboard/ai-quiz" className="btn btn-primary">Start practicing</Link></div>}
       </section>
 
       <section className="progress-section" aria-labelledby="progress-title">
@@ -328,11 +355,11 @@ export function StudentDashboard() {
                 {Array.from({ length: 14 }, (_, i: number) => (
                   <div
                     key={i}
-                    className={`streak-day ${i < (data?.streak?.current_streak || 0) ? 'active' : ''} ${i === 13 ? 'today' : ''}`}
+                    className={`streak-day ${i >= 14 - Math.min(data?.streak?.current_streak || 0, 14) ? 'active' : ''} ${i === 13 ? 'today' : ''}`}
                     title={i === 13 ? 'Today' : `Day ${i + 1}`}
-                    aria-label={`Day ${i + 1}: ${i < (data?.streak?.current_streak || 0) ? 'Active' : 'Inactive'}`}
+                    aria-label={`Day ${i + 1}: ${i >= 14 - Math.min(data?.streak?.current_streak || 0, 14) ? 'Active' : 'Inactive'}`}
                   >
-                    {i === 13 && i < (data?.streak?.current_streak || 0) && <span className="flame">🔥</span>}
+                    {i === 13 && (data?.streak?.current_streak || 0) > 0 && <span className="flame">🔥</span>}
                   </div>
                 ))}
               </div>

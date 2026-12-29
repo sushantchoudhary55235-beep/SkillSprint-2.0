@@ -77,7 +77,9 @@ async def create_assessment(db, teacher_user, questions, title="Test", publish=T
     data = AssessmentCreate(
         title=title,
         assessment_type=AssessmentType.PRACTICE_TEST,
-        visibility=QuestionVisibility.TEACHER_PRIVATE,
+        # Analytics scenarios need a student-visible assessment so an actual
+        # attempt can be created. Private assessments remain teacher-only.
+        visibility=QuestionVisibility.PLATFORM,
         question_ids=[q.id for q in questions],
     )
     assessment = await svc.create_assessment(db, data, teacher_user, tp)

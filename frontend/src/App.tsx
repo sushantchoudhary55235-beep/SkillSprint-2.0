@@ -18,25 +18,21 @@ const Register = lazy(() => import('./pages/Register').then(module => ({ default
 // Student Dashboard routes (lazy loaded)
 const StudentDashboard = lazy(() => import('./pages/student/StudentDashboard').then(module => ({ default: module.StudentDashboard })));
 const LearningPage = lazy(() => import('./pages/student/LearningPage').then(module => ({ default: module.LearningPage })));
+const RoadmapPage = lazy(() => import('./pages/student/RoadmapPage').then(module => ({ default: module.RoadmapPage })));
+const CompetitionPage = lazy(() => import('./pages/student/CompetitionPage').then(module => ({ default: module.CompetitionPage })));
 const ReportsPage = lazy(() => import('./pages/student/ReportsPage').then(module => ({ default: module.ReportsPage })));
 const TestingPage = lazy(() => import('./pages/student/TestingPage').then(module => ({ default: module.TestingPage })));
 const AIQuizPage = lazy(() => import('./pages/student/AIQuizPage').then(module => ({ default: module.AIQuizPage })));
 const StudentProfile = lazy(() => import('./pages/student/StudentProfile').then(module => ({ default: module.StudentProfile })));
 
-// Placeholder pages for Teacher and Admin dashboards
-const TeacherDashboardPlaceholder = () => (
-  <div className="placeholder-page">
-    <h1>Teacher Dashboard</h1>
-    <p>Teacher dashboard is coming soon. Your account requires admin approval.</p>
-  </div>
-);
-
-const AdminDashboardPlaceholder = () => (
-  <div className="placeholder-page">
-    <h1>Admin Dashboard</h1>
-    <p>Admin dashboard is coming soon.</p>
-  </div>
-);
+const TeacherDashboard = lazy(() => import('./pages/teacher/TeacherDashboard').then(module => ({ default: module.TeacherDashboard })));
+const TeacherQuestions = lazy(() => import('./pages/teacher/TeacherQuestions').then(module => ({ default: module.TeacherQuestions })));
+const TeacherAssessments = lazy(() => import('./pages/teacher/TeacherAssessments').then(module => ({ default: module.TeacherAssessments })));
+const TeacherAnalytics = lazy(() => import('./pages/teacher/TeacherAnalytics').then(module => ({ default: module.TeacherAnalytics })));
+const AdminDashboard = lazy(() => import('./pages/admin/AdminDashboard').then(module => ({ default: module.AdminDashboard })));
+const AdminUsers = lazy(() => import('./pages/admin/AdminUsers').then(module => ({ default: module.AdminUsers })));
+const AdminInstitutions = lazy(() => import('./pages/admin/AdminInstitutions').then(module => ({ default: module.AdminInstitutions })));
+const AdminQuestionModeration = lazy(() => import('./pages/admin/AdminQuestionModeration').then(module => ({ default: module.AdminQuestionModeration })));
 
 // Protected Route Component
 interface ProtectedRouteProps {
@@ -134,6 +130,8 @@ function App() {
         >
           <Route path="/dashboard" element={<StudentDashboard />} />
           <Route path="/dashboard/learning" element={<LearningPage />} />
+          <Route path="/dashboard/roadmap" element={<RoadmapPage />} />
+          <Route path="/dashboard/compete" element={<CompetitionPage />} />
           <Route path="/dashboard/reports" element={<ReportsPage />} />
           <Route path="/dashboard/testing" element={<TestingPage />} />
           <Route path="/dashboard/ai-quiz" element={<AIQuizPage />} />
@@ -148,7 +146,10 @@ function App() {
             </ProtectedRoute>
           }
         >
-          <Route path="/teacher/dashboard" element={<TeacherDashboardPlaceholder />} />
+          <Route path="/teacher/dashboard" element={<TeacherDashboard />} />
+          <Route path="/teacher/questions" element={<TeacherQuestions />} />
+          <Route path="/teacher/assessments" element={<TeacherAssessments />} />
+          <Route path="/teacher/analytics" element={<TeacherAnalytics />} />
         </Route>
 
         {/* Admin protected routes */}
@@ -159,7 +160,11 @@ function App() {
             </ProtectedRoute>
           }
         >
-          <Route path="/admin/dashboard" element={<AdminDashboardPlaceholder />} />
+          <Route path="/admin" element={<Navigate to="/admin/dashboard" replace />} />
+          <Route path="/admin/dashboard" element={<AdminDashboard />} />
+          <Route path="/admin/users" element={<AdminUsers />} />
+          <Route path="/admin/institutions" element={<AdminInstitutions />} />
+          <Route path="/admin/questions" element={<AdminQuestionModeration />} />
         </Route>
 
         {/* Catch-all redirect */}

@@ -38,6 +38,13 @@ from app.models.gamification import (
     Streak,
     RewardHistory,
 )
+from app.models.learning_journey import LearningProfile, DailyLearningSession
+from app.models.competition import (
+    Competition,
+    CompetitionParticipant,
+    CompetitionAnswer,
+    RankingHistory,
+)
 
 __all__ = [
     "User",
@@ -73,4 +80,10 @@ __all__ = [
     "StudentXpLevel",
     "Streak",
     "RewardHistory",
+    "LearningProfile",
+    "DailyLearningSession",
+    "Competition",
+    "CompetitionParticipant",
+    "CompetitionAnswer",
+    "RankingHistory",
 ]

@@ -126,6 +126,8 @@ test_reports/
 *.test.tsx
 *.spec.ts
 *.spec.tsx
+!frontend/src/services/api.spec.ts
+!frontend/tests/auth.test.tsx
 
 # =============================================================================
 # Coverage
@@ -147,6 +149,9 @@ coverage/
 .docker/
 
 # =============================================================================
+# Production deployment secrets
+/deployment/config/production.env
+
 # Misc
 # =============================================================================
 *.pem

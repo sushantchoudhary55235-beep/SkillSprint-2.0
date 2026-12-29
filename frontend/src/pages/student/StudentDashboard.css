@@ -5,6 +5,63 @@
   gap: 1.5rem;
 }
 
+.daily-plan-section {
+  padding: 1.75rem;
+  border: 1px solid var(--border-color);
+  border-radius: 1rem;
+  background: var(--surface-color);
+}
+
+.daily-plan-eyebrow {
+  margin-bottom: 0.35rem;
+  color: var(--primary-color);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+.daily-plan-summary {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin-bottom: 1rem;
+  padding: 0.85rem 1rem;
+  border-radius: 0.75rem;
+  background: var(--background-color);
+  color: var(--text-secondary);
+}
+
+.daily-plan-streak { display: flex; align-items: center; gap: 0.4rem; white-space: nowrap; }
+.daily-plan-streak strong { color: var(--text-primary); font-size: 1.15rem; }
+.daily-plan-summary p, .daily-plan-note { font-size: 0.875rem; line-height: 1.5; }
+.daily-plan-list { display: grid; gap: 0.75rem; }
+.daily-plan-item { display: flex; align-items: center; gap: 1rem; padding: 1rem; border: 1px solid var(--border-color); border-radius: 0.875rem; }
+.daily-plan-number { display: grid; flex: 0 0 2.5rem; width: 2.5rem; height: 2.5rem; place-items: center; border-radius: 0.75rem; background: var(--background-color); color: var(--text-secondary); font-weight: 700; }
+.daily-plan-number.featured { background: rgba(37, 99, 235, 0.1); color: var(--primary-color); }
+.daily-plan-item-copy { flex: 1; min-width: 0; }
+.daily-plan-item-copy h3 { margin: 0.15rem 0; color: var(--text-primary); font-size: 1rem; }
+.daily-plan-item-copy p, .daily-plan-meta { color: var(--text-secondary); font-size: 0.8125rem; line-height: 1.5; }
+.daily-plan-meta { display: block; margin-top: 0.3rem; }
+.daily-plan-priority { font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }
+.daily-plan-priority.priority-high { color: var(--warning-color); }
+.daily-plan-priority.priority-medium { color: var(--primary-color); }
+.daily-plan-priority.priority-maintain { color: var(--success-color); }
+.daily-plan-action { flex: 0 0 auto; color: var(--primary-color); font-size: 0.875rem; font-weight: 650; text-decoration: none; }
+.daily-plan-action:hover { text-decoration: underline; }
+.daily-plan-empty { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 1.25rem; border: 1px dashed var(--border-color); border-radius: 0.875rem; }
+.daily-plan-empty h3 { margin-bottom: 0.35rem; color: var(--text-primary); font-size: 1rem; }
+.daily-plan-empty p { color: var(--text-secondary); font-size: 0.875rem; }
+.daily-plan-note { margin-bottom: 0.75rem; color: var(--text-secondary); }
+
+@media (max-width: 600px) {
+  .daily-plan-section { padding: 1.1rem; }
+  .daily-plan-item { align-items: flex-start; flex-wrap: wrap; }
+  .daily-plan-item-copy { flex-basis: calc(100% - 3.5rem); }
+  .daily-plan-action { margin-left: 3.5rem; }
+  .daily-plan-empty { align-items: flex-start; flex-direction: column; }
+}
+
 /* Welcome Section */
 .welcome-section {
   background: var(--surface-color);
